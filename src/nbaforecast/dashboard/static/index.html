@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Courtside Forecast</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+<aside>
+  <div class="brand"><div class="logo">CF</div><div><b>Courtside</b><small>forecast · elo v1</small></div></div>
+  <nav>
+    <a href="#tonight" class="on"><span class="dot"></span>Tonight</a>
+    <a href="#model"><span class="dot"></span>Model health</a>
+    <a href="#log"><span class="dot"></span>Prediction log</a>
+    <a class="soon" title="Arrives in Phase 5"><span class="dot"></span>Playoff odds<small>P5</small></a>
+    <a class="soon" title="Arrives in Phase 6"><span class="dot"></span>NBA Cup<small>P6</small></a>
+  </nav>
+  <div class="sys" id="sys">
+    <div><span>data</span><span>…</span></div>
+  </div>
+</aside>
+
+<main>
+  <div class="top">
+    <div><h1 id="title">Tonight's slate</h1><div class="sub" id="subtitle">Loading…</div></div>
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <section id="tonight">
+    <div class="sh"><h2><span>01</span>Game predictions</h2><small>sorted by tip-off · ET</small></div>
+    <div class="games" id="games"></div>
+  </section>
+
+  <section id="model">
+    <div class="sh"><h2><span>02</span>Model health</h2><small id="health-seasons">validation seasons</small></div>
+    <div class="charts">
+      <div class="panel">
+        <div style="font-size:13px;font-weight:500;margin-bottom:6px">Calibration: when it says X%, does it happen X% of the time?</div>
+        <svg viewBox="0 0 320 220" width="100%" id="cal"></svg>
+        <div class="legend"><span><i style="background:var(--faint)"></i>perfect</span><span><i style="background:var(--cyan)"></i>Elo</span></div>
+      </div>
+      <div class="panel">
+        <div style="font-size:13px;font-weight:500;margin-bottom:6px" id="brier-title">Rolling Brier score (lower = better)</div>
+        <svg viewBox="0 0 320 220" width="100%" id="brier"></svg>
+        <div class="legend"><span><i style="background:var(--cyan)"></i>Elo</span><span><i style="background:var(--faint)"></i>always home</span><span><i style="background:var(--line2)"></i>coin flip 0.250</span></div>
+      </div>
+    </div>
+    <div class="scores" id="scores"></div>
+  </section>
+
+  <section id="log">
+    <div class="sh"><h2><span>03</span>Prediction log</h2><small>locked before tip-off · never edited</small></div>
+    <div class="panel">
+      <table>
+        <thead><tr><th>Date</th><th class="l">Matchup</th><th>Pick</th><th>Prob</th><th>Spread</th><th>Final</th><th>Result</th></tr></thead>
+        <tbody id="logrows"></tbody>
+      </table>
+      <div class="note" id="lognote"></div>
+    </div>
+  </section>
+</main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

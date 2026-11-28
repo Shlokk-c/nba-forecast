@@ -9,3 +9,19 @@ requests:
   delay_seconds: 1.5             # minimum wait between requests to stats.nba.com
   timeout_seconds: 45            # give up on a single request after this long
   max_retries: 4                 # retries per request, waiting 5s, 10s, 20s, 40s
+
+# Elo model (Phase 2). Tuned by `nba tune` on 2005-2018 only, then compared on 2019-2023.
+# Every run is in reports/experiments.csv; docs/walkthroughs/phase-2-elo.md explains the picks.
+elo:
+  initial: 1500                  # every team's rating in its first season
+  k: 20                          # how far one game moves a rating
+  home_court: 80                 # starting home-court bonus in Elo points (0 at neutral sites)
+  home_court_learning: 0.5       # how fast home court adjusts to results (0 = fixed); it was ~90 in 2009, ~40 now
+  season_regression: 0.33        # share of the way each rating moves back to 1500 between seasons
+  points_per_elo: 26.8           # Elo gap / 26.8 = predicted point spread (fit on 2005-2018 margins)
+
+# Date-based splits. The test seasons stay locked until the very end (PLAN.md section 5).
+splits:
+  tune: [2005, 2018]
+  validate: [2019, 2023]
+  test: [2024, 2026]

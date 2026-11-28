@@ -2,7 +2,19 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data from stats.nba.com (via [`nba_api`](https://github.com/swar/nba_api)).
 
-> Status: **Phase 1 of 8: data pipeline.** Models, simulators and the dashboard come next. See [PLAN.md](PLAN.md) for the full plan.
+> Status: **Phase 2 of 8 done: Elo model, honest backtest, first dashboard.** The margin model, simulators and injuries come next. See [PLAN.md](PLAN.md) for the full plan and [docs/walkthroughs/](docs/walkthroughs/) for a plain-English tour of each phase.
+
+## Results so far
+
+Elo on the validation seasons (2019-20 to 2023-24, 6,276 games, never used for tuning):
+
+| Model | Picks right | Brier (lower is better) | Spread error |
+|---|---|---|---|
+| **Elo** | **64.0%** | **0.222** | **10.8 pts** |
+| Always pick the home team | 55.4% | 0.247 | — |
+| Coin flip | — | 0.250 | — |
+
+Calibration is within 1.0% on average: games called at 70% go the favorite's way about 70% of the time. The 2024-25 to 2026-27 seasons are locked as the final test.
 
 ## Setup
 
@@ -22,6 +34,11 @@ uv run nba update      # first run downloads 2004-05 to today: ~150 requests, ab
 | `uv run nba status` | Games stored per season: regular season, play-in, playoffs, Cup, neutral-site |
 | `uv run nba check` | Runs the data checks on their own |
 | `uv run nba games LAL --last 10` | A team's recent games, to compare against nba.com |
+| `uv run nba today` | Today's games: pick, win chance, spread, projected score and the reasons. Saves forecasts to the prediction log before tip-off |
+| `uv run nba backtest` | Scores the model on past seasons against benchmarks, runs the no-peeking check, saves a calibration chart, logs the run |
+| `uv run nba tune` | Searches Elo settings on the tuning seasons (2005-2018) |
+| `uv run nba log` | How the forecasts saved before tip-off have done |
+| `uv run nba dashboard` | Opens the dashboard in a browser tab (local only, at http://127.0.0.1:8000) |
 
 ## How the data stays trustworthy
 
@@ -36,6 +53,13 @@ uv run nba update      # first run downloads 2004-05 to today: ~150 requests, ab
   - every city a game was played in is a known home or neutral venue
   - every team has a home-arena location
 
+## How the forecasts stay honest
+
+- **No peeking:** a forecast for a game only uses games from earlier dates. Every forecast records the last date it used, and the tests scramble future results to prove earlier forecasts don't change. A deliberately cheating model in the tests gets caught.
+- **Locked test seasons:** 2024-25 to 2026-27 are refused by `nba backtest` unless `--final-test` is passed, so nothing is tuned against them.
+- **Experiment log:** every backtest and tuning run is appended to `reports/experiments.csv`.
+- **Prediction log:** forecasts are saved before tip-off and never edited, then graded once the game ends.
+
 ## Data and terms
 
 Raw data and the database stay on your machine (`data/` is gitignored) and are not redistributed. Data comes from stats.nba.com for personal, non-commercial use. Basketball-Reference is not used as a data source; its terms prohibit using its data for prediction models.
@@ -46,4 +70,4 @@ Raw data and the database stay on your machine (`data/` is gitignored) and are n
 uv run pytest
 ```
 
-The tests use small hand-made examples and a fake stats.nba.com, so they never touch the network.
+The tests use small hand-made examples, a fake stats.nba.com and a small simulated league, so they never touch the network.

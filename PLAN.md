@@ -2,7 +2,7 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data. Planned for GitHub at `Shlokk-c/nba-forecast`.
 
-Status: **approved. Phases 0–1 (setup and data pipeline) done; Phase 2 (Elo and backtest) next.**
+Status: **approved. Phases 0–2 done (data pipeline; Elo, backtest and first dashboard); Phase 3 (margin model) next.**
 
 ---
 
@@ -78,7 +78,7 @@ This is the bug from the obstacle story. It is the most common way sports models
 Every team starts at 1500. The winner takes points from the loser. Upsets and bigger wins move more points.
 
 - **Win probability:** `1 / (1 + 10^(-(home Elo − away Elo + home court) / 400))`
-- **Home court:** about 70 Elo points, tuned in testing. Neutral-site games get 0.
+- **Home court:** about 70 Elo points, tuned in testing. Neutral-site games get 0. *Phase 2 finding:* home teams won ~60% through 2018 but ~55% since, so home court now learns from results (it went from ~90 Elo points in 2009 to ~37 now). See `docs/walkthroughs/phase-2-elo.md`.
 - **Margin of victory:** bigger wins count more, with diminishing returns: `(margin + 3)^0.8 / (7.5 + 0.006 × Elo gap)`.
 - **Between seasons:** each rating moves 25% of the way back to average.
 - **Point spread:** Elo gap ÷ ~28.

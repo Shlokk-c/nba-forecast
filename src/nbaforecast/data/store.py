@@ -75,6 +75,25 @@ CREATE TABLE IF NOT EXISTS fetch_log (
 );
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+-- The prediction log: forecasts saved before tip-off and never edited (insert only).
+-- Rebuilding seasons never touches this table. Results come from `games` when read.
+CREATE TABLE IF NOT EXISTS predictions (
+    game_id       TEXT NOT NULL,
+    model         TEXT NOT NULL,      -- e.g. "elo"
+    locked_at_utc TEXT NOT NULL,      -- when it was saved; always before tip_utc
+    tip_utc       TEXT,
+    game_date     TEXT NOT NULL,
+    home_team_id  INTEGER NOT NULL,
+    away_team_id  INTEGER NOT NULL,
+    home_prob     REAL NOT NULL,
+    home_margin   REAL NOT NULL,      -- predicted home margin; the spread is its negative
+    proj_home     REAL,
+    proj_away     REAL,
+    data_through  TEXT,               -- the last game date whose results the forecast used
+    settings      TEXT NOT NULL,      -- model settings as JSON, so old rows stay explainable
+    PRIMARY KEY (game_id, model)
+);
 """
 
 

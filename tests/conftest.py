@@ -64,3 +64,38 @@ def conn():
 
 def df(rows):
     return pd.DataFrame(rows)
+
+
+def synthetic_games(seasons=(2022, 2023), teams=6, days=40, seed=0, scheduled_days=0):
+    """A small fake league in the shape of the games table.
+
+    Each team has a hidden true strength; margins are strength difference + 3 for home +
+    noise. Every day, the teams are paired off into games. The last `scheduled_days` of
+    the final season are left unplayed (status "scheduled", no scores).
+    """
+    import random
+    from datetime import date, timedelta
+
+    rng = random.Random(seed)
+    strength = {1000 + t: rng.gauss(0, 6) for t in range(teams)}
+    rows, n = [], 0
+    for season in seasons:
+        start = date(season, 10, 20)
+        for d in range(days):
+            day = (start + timedelta(days=d)).isoformat()
+            ids = list(strength)
+            rng.shuffle(ids)
+            unplayed = season == seasons[-1] and d >= days - scheduled_days
+            for home, away in zip(ids[::2], ids[1::2]):
+                n += 1
+                margin = round(strength[home] - strength[away] + 3 + rng.gauss(0, 11)) or 1
+                rows.append({
+                    "game_id": f"002{season % 100:02d}{n:05d}", "season": season, "game_date": day,
+                    "tip_utc": f"{day}T23:30:00Z", "game_type": "regular", "cup_stage": None,
+                    "status": "scheduled" if unplayed else "final",
+                    "home_team_id": home, "away_team_id": away,
+                    "home_pts": None if unplayed else 110 + max(margin, 0),
+                    "away_pts": None if unplayed else 110 + max(-margin, 0),
+                    "neutral_site": 0,
+                })
+    return pd.DataFrame(rows)

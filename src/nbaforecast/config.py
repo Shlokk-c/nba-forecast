@@ -9,6 +9,23 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 @dataclass(frozen=True)
+class EloSettings:
+    initial: float = 1500
+    k: float = 20
+    home_court: float = 70
+    season_regression: float = 0.25
+    points_per_elo: float = 28
+    home_court_learning: float = 0.0
+
+
+@dataclass(frozen=True)
+class Splits:
+    tune: tuple[int, int] = (2005, 2018)
+    validate: tuple[int, int] = (2019, 2023)
+    test: tuple[int, int] = (2024, 2026)
+
+
+@dataclass(frozen=True)
 class Config:
     database: Path
     raw_cache_dir: Path
@@ -16,6 +33,9 @@ class Config:
     delay_seconds: float
     timeout_seconds: float
     max_retries: int
+    elo: EloSettings = EloSettings()
+    splits: Splits = Splits()
+    reports_dir: Path = PROJECT_ROOT / "reports"
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -29,4 +49,6 @@ def load_config(path: Path | None = None) -> Config:
         delay_seconds=float(req["delay_seconds"]),
         timeout_seconds=float(req["timeout_seconds"]),
         max_retries=int(req["max_retries"]),
+        elo=EloSettings(**{k: float(v) for k, v in raw.get("elo", {}).items()}),
+        splits=Splits(**{k: tuple(int(x) for x in v) for k, v in raw.get("splits", {}).items()}),
     )

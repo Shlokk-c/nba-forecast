@@ -12,3 +12,6 @@ reports/raw/
 
 # macOS
 .DS_Store
+
+# Claude Code app settings (local tooling)
+.claude/
