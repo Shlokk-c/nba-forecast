@@ -1,6 +1,6 @@
 """Loads config.yaml so every tunable number lives in one readable file."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -19,6 +19,14 @@ class EloSettings:
 
 
 @dataclass(frozen=True)
+class MarginSettings:
+    groups: tuple[str, ...] = ("home", "strength")   # input groups (see models/margin.py)
+    train_seasons: int = 6        # fit on this many earlier seasons
+    ridge: float = 50.0           # shrinkage, in "pseudo-games" per standardized input
+    pace_sigma: bool = False      # scale sigma by expected pace (faster game, wider spread)
+
+
+@dataclass(frozen=True)
 class Splits:
     tune: tuple[int, int] = (2005, 2018)
     validate: tuple[int, int] = (2019, 2023)
@@ -34,6 +42,8 @@ class Config:
     timeout_seconds: float
     max_retries: int
     elo: EloSettings = EloSettings()
+    margin: MarginSettings = field(default_factory=MarginSettings)
+    main_model: str = "elo"
     splits: Splits = Splits()
     reports_dir: Path = PROJECT_ROOT / "reports"
 
@@ -50,5 +60,17 @@ def load_config(path: Path | None = None) -> Config:
         timeout_seconds=float(req["timeout_seconds"]),
         max_retries=int(req["max_retries"]),
         elo=EloSettings(**{k: float(v) for k, v in raw.get("elo", {}).items()}),
+        margin=_margin_settings(raw.get("margin", {})),
+        main_model=str(raw.get("main_model", "elo")),
         splits=Splits(**{k: tuple(int(x) for x in v) for k, v in raw.get("splits", {}).items()}),
+    )
+
+
+def _margin_settings(raw: dict) -> MarginSettings:
+    defaults = MarginSettings()
+    return MarginSettings(
+        groups=tuple(raw.get("groups", defaults.groups)),
+        train_seasons=int(raw.get("train_seasons", defaults.train_seasons)),
+        ridge=float(raw.get("ridge", defaults.ridge)),
+        pace_sigma=bool(raw.get("pace_sigma", defaults.pace_sigma)),
     )

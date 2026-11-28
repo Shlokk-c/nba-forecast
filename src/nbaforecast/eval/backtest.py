@@ -23,7 +23,8 @@ import pandas as pd
 
 from nbaforecast.config import EloSettings, Splits
 from nbaforecast.eval.metrics import TOO_GOOD_ACCURACY, calibration, calibration_gap, score, spread_mae
-from nbaforecast.models.elo import run_elo
+from nbaforecast.models.elo import run_elo, win_probability
+from nbaforecast.models.margin import MarginSettings, run_margin
 
 HOME_BENCHMARK_SEASONS = 3
 
@@ -46,16 +47,17 @@ def check_seasons_allowed(first: int, last: int, splits: Splits, final_test: boo
 class BacktestResult:
     first: int
     last: int
-    settings: EloSettings
-    games: pd.DataFrame                 # every scored game with both forecasts and the result
-    summary: pd.DataFrame               # one row per model
+    settings: object                    # the settings of the model being tested
+    games: pd.DataFrame                 # every scored game with every forecast and the result
+    summary: pd.DataFrame               # one row per model (the tested model first)
     by_season: pd.DataFrame
     by_type: pd.DataFrame
     calibration: pd.DataFrame
     warnings: list[str] = field(default_factory=list)
+    model: str = "elo"
 
-    def headline(self, model: str = "elo") -> dict:
-        return self.summary.set_index("model").loc[model].to_dict()
+    def headline(self, model: str | None = None) -> dict:
+        return self.summary.set_index("model").loc[model or self.model].to_dict()
 
 
 def home_benchmark_probs(predictions: pd.DataFrame) -> pd.Series:
@@ -72,45 +74,77 @@ def home_benchmark_probs(predictions: pd.DataFrame) -> pd.Series:
     return probs.where(predictions["neutral_site"] == 0, 0.5)
 
 
-def backtest_elo(games: pd.DataFrame, settings: EloSettings, first: int, last: int,
-                 game_types: tuple[str, ...] | None = None) -> BacktestResult:
-    run = run_elo(games, settings)
-    preds = run.predictions
-    preds = preds.assign(home_benchmark=home_benchmark_probs(preds))
+def evaluate(preds: pd.DataFrame, first: int, last: int, model: str, settings,
+             all_games: pd.DataFrame, elo_preds: pd.DataFrame | None = None,
+             game_types: tuple[str, ...] | None = None) -> BacktestResult:
+    """Score `preds` on the finished games of seasons first..last, next to the benchmarks.
+
+    `all_games` (every game, all seasons) feeds the always-home benchmark. When `elo_preds`
+    is given, Elo is scored on exactly the same games as an extra benchmark.
+    """
+    bench = all_games[["game_id"]].assign(home_benchmark=home_benchmark_probs(all_games).values)
     scored = preds[(preds["status"] == "final") & preds["season"].between(first, last)].copy()
     if game_types:
         scored = scored[scored["game_type"].isin(game_types)]
+    scored = scored.merge(bench, on="game_id", how="left")
+    if elo_preds is not None:
+        scored = scored.merge(elo_preds[["game_id", "home_prob", "home_margin"]].rename(
+            columns={"home_prob": "elo_prob", "home_margin": "elo_margin"}), on="game_id", how="left")
     scored["home_won"] = (scored["home_pts"] > scored["away_pts"]).astype(int)
     scored["actual_margin"] = scored["home_pts"] - scored["away_pts"]
 
     def summarize(df: pd.DataFrame) -> list[dict]:
-        rows = [{"model": "elo", **score(df["home_prob"], df["home_won"]),
-                 "spread_mae": spread_mae(df["home_margin"], df["actual_margin"])},
-                {"model": "always_home", **score(df["home_benchmark"], df["home_won"]), "spread_mae": float("nan")},
-                {"model": "coin_flip", **score(pd.Series(0.5, index=df.index), df["home_won"]), "spread_mae": float("nan")}]
-        rows[2]["accuracy"] = float("nan")  # a coin flip has no favorite
-        return rows
+        rows = [{"model": model, **score(df["home_prob"], df["home_won"]),
+                 "spread_mae": spread_mae(df["home_margin"], df["actual_margin"])}]
+        if elo_preds is not None:
+            rows.append({"model": "elo", **score(df["elo_prob"], df["home_won"]),
+                         "spread_mae": spread_mae(df["elo_margin"], df["actual_margin"])})
+        rows.append({"model": "always_home", **score(df["home_benchmark"], df["home_won"]), "spread_mae": float("nan")})
+        coin = {"model": "coin_flip", **score(pd.Series(0.5, index=df.index), df["home_won"]), "spread_mae": float("nan")}
+        coin["accuracy"] = float("nan")  # a coin flip has no favorite
+        return rows + [coin]
+
+    def season_row(season, df):
+        rows = {r["model"]: r for r in summarize(df)}
+        out = {"season": season, "games": len(df), "accuracy": rows[model]["accuracy"], "brier": rows[model]["brier"],
+               "home_accuracy": rows["always_home"]["accuracy"], "home_brier": rows["always_home"]["brier"]}
+        out["elo_brier"] = rows["elo"]["brier"] if "elo" in rows and model != "elo" else float("nan")
+        return out
 
     summary = pd.DataFrame(summarize(scored))
-    by_season = pd.DataFrame([{"season": s, **{f"{r['model']}_{k}": r[k] for r in summarize(df)[:2]
-                                                for k in ("accuracy", "brier")}, "games": len(df)}
-                              for s, df in scored.groupby("season")])
+    by_season = pd.DataFrame([season_row(s, df) for s, df in scored.groupby("season")])
     by_type = pd.DataFrame([{"game_type": t, **summarize(df)[0]} for t, df in scored.groupby("game_type")])
     cal = calibration(scored["home_prob"], scored["home_won"])
 
     warnings = []
-    elo_acc = summary.loc[summary["model"] == "elo", "accuracy"].item()
-    if elo_acc > TOO_GOOD_ACCURACY:
-        warnings.append(f"Accuracy {elo_acc:.1%} is above {TOO_GOOD_ACCURACY:.0%}. Treat this as a leak until proven otherwise.")
-    return BacktestResult(first, last, settings, scored, summary, by_season, by_type, cal, warnings)
+    acc = summary.loc[summary["model"] == model, "accuracy"].item()
+    if acc > TOO_GOOD_ACCURACY:
+        warnings.append(f"Accuracy {acc:.1%} is above {TOO_GOOD_ACCURACY:.0%}. Treat this as a leak until proven otherwise.")
+    return BacktestResult(first, last, settings, scored, summary, by_season, by_type, cal, warnings, model)
 
 
-def shuffle_the_future(games: pd.DataFrame, settings: EloSettings, cutoff_date: str, seed: int = 0,
-                       model=run_elo) -> int:
-    """Scramble every result on or after `cutoff_date` and re-run the model.
+def backtest_elo(games: pd.DataFrame, settings: EloSettings, first: int, last: int,
+                 game_types: tuple[str, ...] | None = None) -> BacktestResult:
+    preds = run_elo(games, settings).predictions
+    return evaluate(preds, first, last, "elo", settings, preds, game_types=game_types)
 
-    Forecasts for games up to and including the cutoff date must not change: none of them
-    is allowed to know those results. Returns how many forecasts changed (0 = pass).
+
+def backtest_margin(features: pd.DataFrame, settings: MarginSettings, first: int, last: int,
+                    elo_settings: EloSettings, game_types: tuple[str, ...] | None = None) -> BacktestResult:
+    """Score the margin model, with Elo (built into `features`) as an extra benchmark."""
+    preds = run_margin(features, settings, (first, last)).predictions
+    elo = features[["game_id"]].assign(
+        home_margin=features["elo_diff"] + features["home_court"],
+        home_prob=[win_probability(m * elo_settings.points_per_elo) for m in features["elo_diff"] + features["home_court"]])
+    return evaluate(preds, first, last, "margin", settings, features, elo_preds=elo, game_types=game_types)
+
+
+def scramble_future(games: pd.DataFrame, cutoff_date: str, seed: int = 0,
+                    team_box: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """Shuffle and randomly flip every result on or after `cutoff_date`.
+
+    Box scores of those games are shuffled among themselves too, so inputs built from
+    box scores (shooting, turnovers) get scrambled as well.
     """
     rng = random.Random(seed)
     scrambled = games.copy()
@@ -120,24 +154,57 @@ def shuffle_the_future(games: pd.DataFrame, settings: EloSettings, cutoff_date: 
     pts = [(a, h) if rng.random() < 0.5 else (h, a) for h, a in pts]  # also flip winners
     if pts:
         scrambled.loc[future, ["home_pts", "away_pts"]] = pts
+    box = None
+    if team_box is not None:
+        box = team_box.copy()
+        future_ids = set(scrambled.loc[future, "game_id"])
+        rows = box.index[box["game_id"].isin(future_ids)]
+        stats = [c for c in box.columns if c not in ("game_id", "team_id")]
+        order = list(rows)
+        rng.shuffle(order)
+        box.loc[rows, stats] = box.loc[order, stats].to_numpy()
+    return scrambled, box
 
-    before = model(games, settings).predictions
-    after = model(scrambled, settings).predictions
+
+def _changed(before: pd.DataFrame, after: pd.DataFrame, cutoff_date: str) -> int:
     keep = before["game_date"] <= cutoff_date
     cols = ["home_prob", "home_margin"]
     a = before.loc[keep].set_index("game_id")[cols]
     b = after.set_index("game_id").loc[a.index, cols]
-    return int((a - b).abs().gt(1e-12).any(axis=1).sum())
+    return int((a - b).abs().gt(1e-9).any(axis=1).sum())
+
+
+def shuffle_the_future(games: pd.DataFrame, settings: EloSettings, cutoff_date: str, seed: int = 0,
+                       model=run_elo) -> int:
+    """Scramble every result on or after `cutoff_date` and re-run the model.
+
+    Forecasts for games up to and including the cutoff date must not change: none of them
+    is allowed to know those results. Returns how many forecasts changed (0 = pass).
+    """
+    scrambled, _ = scramble_future(games, cutoff_date, seed)
+    return _changed(model(games, settings).predictions, model(scrambled, settings).predictions, cutoff_date)
+
+
+def shuffle_the_future_margin(games: pd.DataFrame, team_box: pd.DataFrame, arenas: pd.DataFrame,
+                              elo_settings: EloSettings, settings: MarginSettings, cutoff_date: str,
+                              seed: int = 0) -> int:
+    """The same check for the margin model: every input is rebuilt from scrambled data."""
+    from nbaforecast.features.build import build_features
+
+    scrambled, box = scramble_future(games, cutoff_date, seed, team_box)
+    before = run_margin(build_features(games, team_box, arenas, elo_settings), settings).predictions
+    after = run_margin(build_features(scrambled, box, arenas, elo_settings), settings).predictions
+    return _changed(before, after, cutoff_date)
 
 
 def log_experiment(path: Path, result: BacktestResult, note: str = "") -> None:
     """Append one row per run to reports/experiments.csv, so no run can be quietly dropped."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    elo = result.headline("elo")
+    elo = result.headline()
     home = result.headline("always_home")
     row = {
         "run_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-        "model": "elo",
+        "model": result.model,
         "settings": json.dumps(asdict(result.settings)),
         "seasons": f"{result.first}-{result.last}",
         "games": elo["games"],

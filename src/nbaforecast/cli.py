@@ -79,9 +79,9 @@ def update(rebuild: bool = typer.Option(False, help="Reprocess every season from
     errors = _print_checks(conn)
     if not errors:
         from nbaforecast import forecast
-        saved = forecast.lock_predictions(conn, forecast.run_model(conn, cfg.elo), cfg.elo)
-        if saved:
-            console.print(f"Saved {saved} forecast(s) to the prediction log.")
+        saved = forecast.lock_all(conn, forecast.run_models(conn, cfg))
+        if any(saved.values()):
+            console.print("Saved to the prediction log: " + ", ".join(f"{n} {m}" for m, n in saved.items()))
     raise typer.Exit(1 if errors else 0)
 
 
@@ -172,19 +172,23 @@ def _num(x, digits=3) -> str:
 
 @app.command()
 def backtest(
-    model: str = typer.Option("elo", help="Only elo exists so far."),
+    model: str = typer.Option("margin", help="margin or elo."),
     seasons: str = typer.Option(None, help="e.g. 2019-2023 (default: the validation seasons)."),
     final_test: bool = typer.Option(False, "--final-test", help="Unlock the test seasons. Meant to be run once, at the end."),
     note: str = typer.Option("", help="A note saved with this run in reports/experiments.csv."),
 ):
-    """Score the model on past seasons, check the no-peeking rule, and log the run."""
-    from nbaforecast.eval.backtest import LockedSeasonsError, backtest_elo, check_seasons_allowed, log_experiment, shuffle_the_future
+    """Score a model on past seasons, check the no-peeking rule, and log the run."""
+    from nbaforecast.eval.backtest import (
+        LockedSeasonsError, backtest_elo, backtest_margin, check_seasons_allowed, log_experiment, shuffle_the_future,
+        shuffle_the_future_margin,
+    )
     from nbaforecast.eval.calibration import save_calibration_chart
     from nbaforecast.eval.metrics import calibration_gap
+    from nbaforecast.features.build import build_features, load_arenas, load_team_box
     from nbaforecast.models.elo import load_games
 
-    if model != "elo":
-        console.print("[red]Only the elo model exists so far (the margin model arrives in Phase 3).[/]")
+    if model not in ("elo", "margin"):
+        console.print("[red]--model must be margin or elo.[/]")
         raise typer.Exit(1)
     cfg = load_config()
     first, last = _parse_seasons(seasons) if seasons else cfg.splits.validate
@@ -196,22 +200,29 @@ def backtest(
 
     conn = _connect()
     games = load_games(conn)
-    result = backtest_elo(games, cfg.elo, first, last)
+    if model == "elo":
+        result = backtest_elo(games, cfg.elo, first, last)
+    else:
+        team_box, arenas = load_team_box(conn), load_arenas(conn)
+        features = build_features(games, team_box, arenas, cfg.elo)
+        result = backtest_margin(features, cfg.margin, first, last, cfg.elo)
 
     table = Table(title=f"Backtest {season_label(first)} to {season_label(last)} ({len(result.games):,} games)")
     for col in ["Model", "Accuracy", "Brier", "Log loss", "Spread error"]:
         table.add_column(col, justify="right")
     for r in result.summary.itertuples():
-        table.add_row(r.model, _pct(r.accuracy), _num(r.brier), _num(r.log_loss),
-                      "—" if r.spread_mae != r.spread_mae else f"{r.spread_mae:.1f} pts")
+        table.add_row(f"[cyan]{r.model}[/]" if r.model == model else r.model, _pct(r.accuracy), _num(r.brier),
+                      _num(r.log_loss), "—" if r.spread_mae != r.spread_mae else f"{r.spread_mae:.1f} pts")
     console.print(table)
 
     seasons_table = Table(title="By season")
-    for col in ["Season", "Games", "Elo acc.", "Elo Brier", "Home acc.", "Home Brier"]:
+    cols = ["Season", "Games", "Accuracy", "Brier"] + (["Elo Brier"] if model != "elo" else []) + ["Home acc.", "Home Brier"]
+    for col in cols:
         seasons_table.add_column(col, justify="right")
     for r in result.by_season.itertuples():
-        seasons_table.add_row(season_label(r.season), f"{r.games:,}", _pct(r.elo_accuracy), _num(r.elo_brier),
-                              _pct(r.always_home_accuracy), _num(r.always_home_brier))
+        cells = [season_label(r.season), f"{r.games:,}", _pct(r.accuracy), _num(r.brier)]
+        cells += [_num(r.elo_brier)] if model != "elo" else []
+        seasons_table.add_row(*cells, _pct(r.home_accuracy), _num(r.home_brier))
     console.print(seasons_table)
 
     types = Table(title="By game type")
@@ -230,17 +241,22 @@ def backtest(
     gap = calibration_gap(result.calibration)
     console.print(f"Calibration gap: {gap:.1%} (average distance from the diagonal)")
 
-    chart = save_calibration_chart(result.calibration, cfg.reports_dir / f"elo_calibration_{first}-{last}.png",
-                                   f"Elo calibration, {season_label(first)} to {season_label(last)}")
+    chart = save_calibration_chart(result.calibration, cfg.reports_dir / f"{model}_calibration_{first}-{last}.png",
+                                   f"{model.title()} calibration, {season_label(first)} to {season_label(last)}")
     console.print(f"Chart: {chart.relative_to(cfg.reports_dir.parent)}")
 
-    # The no-peeking checks on real data: every forecast's data date is checked inside
-    # run_elo; here the future is also scrambled at two cutoffs.
+    # The no-peeking checks on real data: every forecast's data date is checked when the
+    # forecasts are made; here the future is also scrambled at two cutoffs.
     dates = sorted(result.games["game_date"].unique())
     cutoffs = [dates[len(dates) // 3], dates[2 * len(dates) // 3]]
-    changed = sum(shuffle_the_future(games, cfg.elo, c, seed=i) for i, c in enumerate(cutoffs))
+    with console.status("Scrambling the future to check for peeking..."):
+        if model == "elo":
+            changed = sum(shuffle_the_future(games, cfg.elo, c, seed=i) for i, c in enumerate(cutoffs))
+        else:
+            changed = sum(shuffle_the_future_margin(games, team_box, arenas, cfg.elo, cfg.margin, c, seed=i)
+                          for i, c in enumerate(cutoffs))
     verdict = "pass" if changed == 0 else "FAIL"
-    store.set_meta(conn, "no_peeking", f"{verdict} {datetime.now(timezone.utc):%Y-%m-%d}")
+    store.set_meta(conn, f"no_peeking_{model}", f"{verdict} {datetime.now(timezone.utc):%Y-%m-%d}")
     color = "green" if changed == 0 else "red"
     console.print(f"No-peeking check (future scrambled after {cutoffs[0]} and {cutoffs[1]}): "
                   f"[{color}]{verdict}[/] ({changed} earlier forecasts changed)")
@@ -250,6 +266,38 @@ def backtest(
     log_experiment(cfg.reports_dir / "experiments.csv", result, note or ("final test" if final_test else ""))
     console.print("Logged to reports/experiments.csv")
     raise typer.Exit(1 if changed else 0)
+
+
+@app.command()
+def inputs():
+    """Add the margin model's inputs one at a time and show what each contributed."""
+    from nbaforecast.eval.backtest import backtest_margin, log_experiment
+    from nbaforecast.eval.inputs import KEEP_THRESHOLD, input_experiment
+    from nbaforecast.features.build import build_from_db
+
+    cfg = load_config()
+    with console.status("Building inputs...") as status:
+        features = build_from_db(_connect(), cfg.elo)
+        table, chosen = input_experiment(features, cfg.elo, cfg.splits, on_step=lambda s: status.update(f"Done: {s}"))
+    out = cfg.reports_dir / "margin_inputs.csv"
+    table.to_csv(out, index=False)
+
+    t = Table(title=f"Inputs added one at a time (kept if tuning Brier drops by {KEEP_THRESHOLD})")
+    for col in ["Step", "Tune Brier", "Change", "Tune acc.", "Valid. Brier", "Valid. acc.", "Kept"]:
+        t.add_column(col, justify="left" if col == "Step" else "right")
+    for r in table.itertuples():
+        change = "" if r.tune_change != r.tune_change else f"{r.tune_change:+.4f}"
+        kept = {"keep": "[green]keep[/]", "drop": "[red]drop[/]"}.get(r.kept, r.kept)
+        t.add_row(r.step, f"{r.tune_brier:.4f}", change, _pct(r.tune_accuracy), f"{r.validate_brier:.4f}",
+                  _pct(r.validate_accuracy), kept)
+    console.print(t)
+    console.print(f"Chosen: groups {', '.join(chosen.groups)}; train on {chosen.train_seasons} seasons; "
+                  f"pace-scaled spread {'on' if chosen.pace_sigma else 'off'}.")
+    if chosen != cfg.margin:
+        console.print("[yellow]This differs from config.yaml; copy it there to use it.[/]")
+    result = backtest_margin(features, chosen, *cfg.splits.validate, cfg.elo)
+    log_experiment(cfg.reports_dir / "experiments.csv", result, "inputs: chosen model on validation")
+    console.print(f"Table: {out.relative_to(cfg.reports_dir.parent)}")
 
 
 @app.command()
@@ -284,71 +332,85 @@ def tune():
 
 
 @app.command()
-def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: today, US Eastern).")):
+def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: today, US Eastern)."),
+          model: str = typer.Option(None, help="margin or elo (default: main_model in config.yaml).")):
     """Today's forecasts. Games that haven't tipped off are saved to the prediction log."""
     from nbaforecast import forecast
 
     cfg = load_config()
     conn = _connect()
-    run = forecast.run_model(conn, cfg.elo)
+    with console.status("Running the models..."):
+        models = forecast.run_models(conn, cfg)
+    fc = models.get(model) if model else forecast.main_forecast(models, cfg)
+    if fc is None:
+        console.print(f"[red]No forecasts from model {model!r}.[/]")
+        raise typer.Exit(1)
+    preds = fc.predictions
     target = day or forecast.eastern_today().isoformat()
-    games_today = forecast.slate(run.predictions, target)
+    games_today = forecast.slate(preds, target)
     if games_today.empty and day is None:
-        target = forecast.next_slate_date(run.predictions, target)
-        games_today = forecast.slate(run.predictions, target) if target else games_today
+        target = forecast.next_slate_date(preds, target)
+        games_today = forecast.slate(preds, target) if target else games_today
     if games_today.empty:
         console.print(f"No games on {day or 'the schedule'}.")
         raise typer.Exit(0)
 
     teams = forecast.team_lookup(conn)
     abbr = lambda tid: teams.get(tid, {}).get("abbr", "?")
+    elo_prob = models["elo"].predictions.set_index("game_id")["home_prob"]
     when = datetime.fromisoformat(target).strftime("%A, %b %-d")
-    table = Table(title=f"{when} · {len(games_today)} games · Elo through {run.last_result_date}")
-    for col in ["Tip (ET)", "Matchup", "Win prob", "Spread", "Proj.", "Why", "Result"]:
+    table = Table(title=f"{when} · {len(games_today)} games · {fc.model} model · results through {fc.last_result_date}")
+    for col in ["Tip (ET)", "Matchup", "Win prob", "Elo", "Spread", "Proj.", "Why", "Result"]:
         table.add_column(col, justify="left" if col in ("Matchup", "Why") else "right", no_wrap=col != "Why")
     for g in games_today.itertuples():
         home_fav = g.home_prob >= 0.5
         pick, prob = (abbr(g.home_team_id), g.home_prob) if home_fav else (abbr(g.away_team_id), 1 - g.home_prob)
+        elo_p = elo_prob.get(g.game_id, float("nan"))
+        elo_cell = "—" if elo_p != elo_p else f"{(elo_p if home_fav else 1 - elo_p):.0%}"
         tip = "—"
         if isinstance(g.tip_utc, str):
             tip = datetime.fromisoformat(g.tip_utc.replace("Z", "+00:00")).astimezone(forecast.EASTERN).strftime("%-I:%M %p")
         sep = " vs " if g.neutral_site else " @ "
         tag = " · Cup" if isinstance(g.cup_stage, str) else ""
-        why = ", ".join(f"{v:+.1f} {k}" for k, v in forecast.reasons(g, cfg.elo))
+        why = ", ".join(f"{v:+.1f} {k}" for k, v in forecast.reasons_for(fc, g)[:3])
         proj = "—" if g.proj_home != g.proj_home else f"{g.proj_away:.0f}–{g.proj_home:.0f}"
         result = ""
         if g.status == "final":
             hit = (g.home_pts > g.away_pts) == home_fav
             result = f"{g.away_pts}–{g.home_pts} " + ("[green]hit[/]" if hit else "[red]miss[/]")
-        table.add_row(tip, f"{abbr(g.away_team_id)}{sep}{abbr(g.home_team_id)}{tag}", f"{pick} {prob:.0%}",
+        table.add_row(tip, f"{abbr(g.away_team_id)}{sep}{abbr(g.home_team_id)}{tag}", f"{pick} {prob:.0%}", elo_cell,
                       f"{pick} −{abs(g.home_margin):.1f}", proj, why, result)
     console.print(table)
-    console.print(f"Home court is worth {run.home_court / cfg.elo.points_per_elo:.1f} points right now "
-                  f"({run.home_court:.0f} Elo). Projected scores are away–home.")
+    console.print(f"Home court is worth {fc.home_court_points:.1f} points right now. Projected scores are away–home. "
+                  f"The Elo column is Elo's chance for the same pick.")
 
     fresh, why = forecast.data_is_fresh(conn, forecast.eastern_today())
     if not fresh:
         console.print(f"[yellow]Not saved to the prediction log: {why}.[/]")
     else:
-        saved = forecast.lock_predictions(conn, run, cfg.elo)
-        locked = conn.execute("SELECT COUNT(*) FROM predictions WHERE game_date = ?", (target,)).fetchone()[0]
-        console.print(f"Prediction log: {saved} new forecast(s) saved; {locked} locked for {target}.")
+        saved = forecast.lock_all(conn, models)
+        locked = conn.execute("SELECT COUNT(*) FROM predictions WHERE game_date = ? AND model = ?",
+                              (target, fc.model)).fetchone()[0]
+        console.print(f"Prediction log: {sum(saved.values())} new forecast(s) saved; "
+                      f"{locked} {fc.model} forecasts locked for {target}.")
 
 
 @app.command()
-def log(last: int = typer.Option(20, help="How many recent forecasts to list.")):
+def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
+        model: str = typer.Option(None, help="margin or elo (default: main_model in config.yaml).")):
     """How the forecasts saved before tip-off have done."""
     from nbaforecast import forecast
 
     conn = _connect()
-    entries = forecast.prediction_log(conn)
+    model = model or load_config().main_model
+    entries = forecast.prediction_log(conn, model)
     if entries.empty:
         console.print("The prediction log is empty. `nba today` saves forecasts before tip-off.")
         raise typer.Exit(0)
     s = forecast.log_summary(entries)
     teams = forecast.team_lookup(conn)
     abbr = lambda tid: teams.get(tid, {}).get("abbr", "?")
-    table = Table(title=f"Prediction log: {s['hits']}–{s['misses']} on {s['graded']} graded ({s['locked']} saved)")
+    table = Table(title=f"Prediction log ({model}): {s['hits']}–{s['misses']} on {s['graded']} graded ({s['locked']} saved)")
     for col in ["Date", "Matchup", "Pick", "Prob", "Spread", "Final", "Result"]:
         table.add_column(col, justify="left" if col == "Matchup" else "right", no_wrap=True)
     for e in entries.head(last).itertuples():

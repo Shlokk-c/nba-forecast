@@ -2,7 +2,7 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data. Planned for GitHub at `Shlokk-c/nba-forecast`.
 
-Status: **approved. Phases 0–2 done (data pipeline; Elo, backtest and first dashboard); Phase 3 (margin model) next.**
+Status: **approved. Phases 0–3 done (data pipeline; Elo, backtest and dashboard; margin model); Phase 4 (injuries and Vegas) next.**
 
 ---
 
@@ -87,6 +87,8 @@ Every team starts at 1500. The winner takes points from the loser. Upsets and bi
 ### Level 2: Margin model
 
 Predict the final score margin from a few readable inputs. Each input is kept only if it improves the backtest.
+
+*Phase 3 result:* kept strength, form, rest and the Elo gap; four factors, travel and pace added nothing (`reports/margin_inputs.csv`). Validation Brier 0.221 vs Elo 0.222. See `docs/walkthroughs/phase-3-margin.md`.
 
 1. **Opponent-adjusted net rating:** team strength corrected for schedule, refit day by day as in section 2. Early-season values are blended with last season's.
 2. **Four factors:** shooting (eFG%), turnovers (TOV%), offensive rebounding (ORB%) and free-throw rate.

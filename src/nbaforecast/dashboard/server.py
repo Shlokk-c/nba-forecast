@@ -6,10 +6,11 @@ nothing is reachable from outside this Mac.
 
     /api/status    data freshness, games stored, no-peeking check, model settings
     /api/tonight   today's games (or the next day with games) with forecasts and reasons
-    /api/health    validation backtest: scores, calibration, rolling Brier
+    /api/health    validation backtest: scores, calibration, rolling Brier (main model vs Elo vs home)
     /api/log       the prediction log and its record
 """
 
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -21,10 +22,10 @@ from fastapi.staticfiles import StaticFiles
 from nbaforecast import forecast
 from nbaforecast.config import load_config
 from nbaforecast.data import store
-from nbaforecast.eval.backtest import backtest_elo
+from nbaforecast.eval.backtest import backtest_margin
+from nbaforecast.features.build import build_from_db
 from nbaforecast.eval.calibration import MIN_GAMES_TO_PLOT
 from nbaforecast.eval.metrics import calibration_gap
-from nbaforecast.models.elo import load_games
 from nbaforecast.seasons import season_label
 
 STATIC = Path(__file__).with_name("static")
@@ -34,6 +35,7 @@ app = FastAPI(title="nba-forecast dashboard")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 _cache: dict[str, tuple[float, object]] = {}
+_locks: dict[str, threading.Lock] = {"models": threading.Lock(), "health": threading.Lock()}
 
 
 def _conn():
@@ -41,14 +43,19 @@ def _conn():
 
 
 def _cached(name: str, build):
-    """Recompute only when the database file changes (after `nba update`)."""
-    stamp = load_config().database.stat().st_mtime
-    hit = _cache.get(name)
-    if hit and hit[0] == stamp:
-        return hit[1]
-    value = build()
-    _cache[name] = (stamp, value)
-    return value
+    """Recompute only when the database file changes (after `nba update`).
+
+    The page asks for several sections at once; the lock makes them share one
+    computation instead of each running the models.
+    """
+    with _locks.setdefault(name, threading.Lock()):
+        stamp = load_config().database.stat().st_mtime
+        hit = _cache.get(name)
+        if hit and hit[0] == stamp:
+            return hit[1]
+        value = build()
+        _cache[name] = (stamp, value)
+        return value
 
 
 def _round(x, digits=4):
@@ -72,9 +79,10 @@ def status():
     finals, scheduled = conn.execute(
         "SELECT SUM(status = 'final'), SUM(status = 'scheduled') FROM games").fetchone()
     last_game = conn.execute("SELECT MAX(game_date) FROM games WHERE status = 'final'").fetchone()[0]
-    run = _cached("run", lambda: forecast.run_model(_conn(), cfg.elo))
+    models = _cached("models", lambda: forecast.run_models(_conn(), cfg))
+    fc = forecast.main_forecast(models, cfg)
     fresh, why = forecast.data_is_fresh(conn, forecast.eastern_today())
-    peek = store.get_meta(conn, "no_peeking") or "not run yet"
+    peek = store.get_meta(conn, f"no_peeking_{fc.model}") or "not run yet"
     return {
         "last_update": store.get_meta(conn, "last_update_date"),
         "last_game": last_game,
@@ -83,9 +91,9 @@ def status():
         "fresh": fresh,
         "fresh_detail": why,
         "no_peeking": peek,
-        "settings": {"k": cfg.elo.k, "home_court_now": round(run.home_court, 1),
-                     "home_court_points": round(run.home_court / cfg.elo.points_per_elo, 1),
-                     "points_per_elo": cfg.elo.points_per_elo},
+        "model": fc.model,
+        "settings": {"k": cfg.elo.k, "home_court_points": round(fc.home_court_points, 1),
+                     "groups": list(cfg.margin.groups)},
     }
 
 
@@ -93,16 +101,19 @@ def status():
 def tonight(date: str | None = None):
     cfg = load_config()
     conn = _conn()
-    run = _cached("run", lambda: forecast.run_model(_conn(), cfg.elo))
+    models = _cached("models", lambda: forecast.run_models(_conn(), cfg))
+    fc = forecast.main_forecast(models, cfg)
+    elo_prob = models["elo"].predictions.set_index("game_id")["home_prob"]
     target = date or forecast.eastern_today().isoformat()
-    games = forecast.slate(run.predictions, target)
+    games = forecast.slate(fc.predictions, target)
     if games.empty and date is None:
-        target = forecast.next_slate_date(run.predictions, target)
-        games = forecast.slate(run.predictions, target) if target else games
+        target = forecast.next_slate_date(fc.predictions, target)
+        games = forecast.slate(fc.predictions, target) if target else games
     teams = forecast.team_lookup(conn)
     ids = list(games["game_id"])
     arenas = dict(conn.execute(f"SELECT game_id, arena_name FROM games WHERE game_id IN ({','.join('?' * len(ids))})", ids)) if ids else {}
-    locked = {r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE game_date = ?", (target,))}
+    locked = {r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE game_date = ? AND model = ?",
+                                          (target, fc.model))}
 
     out = []
     for g in games.itertuples():
@@ -117,32 +128,33 @@ def tonight(date: str | None = None):
             "neutral": bool(g.neutral_site),
             "home": side(g.home_team_id, g.home_elo), "away": side(g.away_team_id, g.away_elo),
             "home_prob": round(g.home_prob, 4), "home_margin": round(g.home_margin, 1),
+            "elo_home_prob": _round(elo_prob.get(g.game_id)),
             "proj_home": _round(g.proj_home, 0), "proj_away": _round(g.proj_away, 0),
-            "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons(g, cfg.elo)],
+            "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
             "status": g.status, "home_pts": _int(g.home_pts), "away_pts": _int(g.away_pts),
             "locked": g.game_id in locked,
         })
-    return {"date": target, "data_through": run.last_result_date, "games": out}
+    return {"date": target, "model": fc.model, "data_through": fc.last_result_date, "games": out}
 
 
 def _health():
     cfg = load_config()
     first, last = cfg.splits.validate
-    result = backtest_elo(load_games(_conn()), cfg.elo, first, last)
+    features = build_from_db(_conn(), cfg.elo)
+    result = backtest_margin(features, cfg.margin, first, last, cfg.elo)
     g = result.games.sort_values(["game_date", "game_id"]).reset_index(drop=True)
-    elo_err = (g["home_prob"] - g["home_won"]) ** 2
-    home_err = (g["home_benchmark"] - g["home_won"]) ** 2
-    rolling_elo = elo_err.rolling(ROLLING_GAMES).mean()
-    rolling_home = home_err.rolling(ROLLING_GAMES).mean()
+    roll = lambda prob: ((g[prob] - g["home_won"]) ** 2).rolling(ROLLING_GAMES).mean()
+    margin_r, elo_r, home_r = roll("home_prob"), roll("elo_prob"), roll("home_benchmark")
     step = max(1, len(g) // 80)
-    points = [{"date": g.at[i, "game_date"], "season": int(g.at[i, "season"]),
-               "elo": _round(rolling_elo[i]), "home": _round(rolling_home[i])}
+    points = [{"date": g.at[i, "game_date"], "season": int(g.at[i, "season"]), "model": _round(margin_r[i]),
+               "elo": _round(elo_r[i]), "home": _round(home_r[i])}
               for i in range(ROLLING_GAMES - 1, len(g), step)]
     cal = result.calibration[result.calibration["games"] >= MIN_GAMES_TO_PLOT]
     summary = {r.model: {"games": int(r.games), "accuracy": _round(r.accuracy), "brier": _round(r.brier),
                          "log_loss": _round(r.log_loss), "spread_mae": _round(r.spread_mae, 2)}
                for r in result.summary.itertuples()}
     return {
+        "model": "margin",
         "seasons": f"{season_label(first)} to {season_label(last)}",
         "summary": summary,
         "calibration_gap": _round(calibration_gap(result.calibration)),
@@ -150,8 +162,8 @@ def _health():
                         for r in cal.itertuples()],
         "rolling": points,
         "rolling_window": ROLLING_GAMES,
-        "by_season": [{"season": season_label(int(r.season)), "elo_accuracy": _round(r.elo_accuracy),
-                       "elo_brier": _round(r.elo_brier), "home_brier": _round(r.always_home_brier)}
+        "by_season": [{"season": season_label(int(r.season)), "accuracy": _round(r.accuracy),
+                       "brier": _round(r.brier), "elo_brier": _round(r.elo_brier), "home_brier": _round(r.home_brier)}
                       for r in result.by_season.itertuples()],
     }
 
@@ -164,7 +176,9 @@ def health():
 @app.get("/api/log")
 def log(limit: int = 50):
     conn = _conn()
-    entries = forecast.prediction_log(conn)
+    cfg = load_config()
+    entries = forecast.prediction_log(conn, cfg.main_model)
+    elo_entries = forecast.prediction_log(conn, "elo")
     teams = forecast.team_lookup(conn)
     abbr = lambda tid: teams.get(tid, {}).get("abbr", "?")
     rows = []
@@ -177,5 +191,8 @@ def log(limit: int = 50):
             "status": e.status, "home_pts": _int(e.home_pts), "away_pts": _int(e.away_pts),
             "hit": None if pd.isna(e.hit) else bool(e.hit), "locked_at": e.locked_at_utc,
         })
-    summary = forecast.log_summary(entries) if not entries.empty else {"locked": 0, "graded": 0, "hits": 0, "misses": 0}
-    return {"summary": {k: _round(v) if isinstance(v, float) else v for k, v in summary.items()}, "rows": rows}
+    empty = {"locked": 0, "graded": 0, "hits": 0, "misses": 0}
+    clean = lambda d: {k: _round(v) if isinstance(v, float) else v for k, v in d.items()}
+    summary = forecast.log_summary(entries) if not entries.empty else empty
+    elo_summary = forecast.log_summary(elo_entries) if not elo_entries.empty else empty
+    return {"model": cfg.main_model, "summary": clean(summary), "elo_summary": clean(elo_summary), "rows": rows}

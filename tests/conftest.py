@@ -99,3 +99,38 @@ def synthetic_games(seasons=(2022, 2023), teams=6, days=40, seed=0, scheduled_da
                     "neutral_site": 0,
                 })
     return pd.DataFrame(rows)
+
+
+def synthetic_team_box(games, seed=0):
+    """Plausible box scores for every finished synthetic game (points add up)."""
+    import random
+
+    rng = random.Random(seed)
+    rows = []
+    for g in games[games["status"] == "final"].itertuples(index=False):
+        for team, pts in ((g.home_team_id, g.home_pts), (g.away_team_id, g.away_pts)):
+            fg3m, ftm = rng.randint(8, 16), rng.randint(12, 22)
+            fgm = max((int(pts) - ftm - fg3m) // 2, 20)
+            rows.append({"game_id": g.game_id, "team_id": team, "fgm": fgm, "fg3m": fg3m,
+                         "fga": fgm + rng.randint(40, 50), "fta": ftm + rng.randint(3, 8), "ftm": ftm,
+                         "oreb": rng.randint(7, 14), "dreb": rng.randint(30, 38), "tov": rng.randint(10, 17)})
+    return pd.DataFrame(rows)
+
+
+def synthetic_arenas(games):
+    """Every synthetic team in its own city, spread across the US."""
+    cities = [("Boston", 42.36, -71.06, "America/New_York"), ("Miami", 25.78, -80.19, "America/New_York"),
+              ("Chicago", 41.88, -87.67, "America/Chicago"), ("Denver", 39.75, -105.0, "America/Denver"),
+              ("Portland", 45.53, -122.67, "America/Los_Angeles"), ("Dallas", 32.79, -96.81, "America/Chicago"),
+              ("Phoenix", 33.45, -112.07, "America/Phoenix"), ("Atlanta", 33.76, -84.40, "America/New_York"),
+              ("Seattle", 47.62, -122.35, "America/Los_Angeles"), ("Toronto", 43.64, -79.38, "America/Toronto")]
+    teams = sorted(set(games["home_team_id"]) | set(games["away_team_id"]))
+    return pd.DataFrame([{"team_id": t, "team_abbr": f"T{i}", "first_season": 2000, "last_season": 9999,
+                          "city": c[0], "latitude": c[1], "longitude": c[2], "timezone": c[3], "note": None}
+                         for i, (t, c) in enumerate(zip(teams, cities))])
+
+
+def with_home_cities(games, arenas):
+    """Fill arena_city with the home team's city, as the real games table has."""
+    city = dict(zip(arenas["team_id"], arenas["city"]))
+    return games.assign(arena_city=games["home_team_id"].map(city))

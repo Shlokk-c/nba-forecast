@@ -26,19 +26,19 @@ def test_only_games_not_yet_tipped_are_locked(conn):
     games = league_in(conn)
     # 2023-10-28 is the first unplayed day (tip 23:30 UTC). At 12:00 UTC it hasn't started.
     run = run_elo(games, SETTINGS)
-    saved = forecast.lock_predictions(conn, run, SETTINGS, now_utc=at("2023-10-28T12:00:00"))
+    saved = forecast.lock_predictions(conn, run.predictions, SETTINGS, now_utc=at("2023-10-28T12:00:00"))
     assert saved == 3  # today's 3 games; tomorrow's wait for tonight's results
-    late = forecast.lock_predictions(conn, run, SETTINGS, now_utc=at("2023-10-29T00:00:00"))
+    late = forecast.lock_predictions(conn, run.predictions, SETTINGS, now_utc=at("2023-10-29T00:00:00"))
     assert late == 0
 
 
 def test_locked_forecasts_are_never_edited(conn):
     games = league_in(conn)
     now = at("2023-10-28T12:00:00")
-    forecast.lock_predictions(conn, run_elo(games, SETTINGS), SETTINGS, now_utc=now)
+    forecast.lock_predictions(conn, run_elo(games, SETTINGS).predictions, SETTINGS, now_utc=now)
     first = pd.read_sql_query("SELECT game_id, home_prob FROM predictions", conn)
     different = EloSettings(1500, 40, 200, 0.33, 26.8)
-    assert forecast.lock_predictions(conn, run_elo(games, different), different, now_utc=now) == 0
+    assert forecast.lock_predictions(conn, run_elo(games, different).predictions, different, now_utc=now) == 0
     assert pd.read_sql_query("SELECT game_id, home_prob FROM predictions", conn).equals(first)
 
 
@@ -48,12 +48,12 @@ def test_nothing_is_locked_while_last_nights_scores_are_missing(conn):
                  "WHERE game_date = '2023-10-27'")
     fresh, why = forecast.data_is_fresh(conn, at("2023-10-28T12:00:00").date())
     assert not fresh and "nba update" in why
-    assert forecast.lock_predictions(conn, run_elo(games, SETTINGS), SETTINGS, now_utc=at("2023-10-28T12:00:00")) == 0
+    assert forecast.lock_predictions(conn, run_elo(games, SETTINGS).predictions, SETTINGS, now_utc=at("2023-10-28T12:00:00")) == 0
 
 
 def test_prediction_log_grades_finished_games(conn):
     games = league_in(conn)
-    forecast.lock_predictions(conn, run_elo(games, SETTINGS), SETTINGS, now_utc=at("2023-10-28T12:00:00"))
+    forecast.lock_predictions(conn, run_elo(games, SETTINGS).predictions, SETTINGS, now_utc=at("2023-10-28T12:00:00"))
     gid = conn.execute("SELECT game_id, home_prob FROM predictions ORDER BY game_id").fetchone()
     home_wins = gid[1] >= 0.5
     conn.execute("UPDATE games SET status='final', home_pts=?, away_pts=? WHERE game_id=?",

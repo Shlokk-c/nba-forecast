@@ -24,20 +24,20 @@ function renderSidebar(status) {
     <div><span>no-peeking</span>${peek}</div>`;
   $('chips').innerHTML = `
     <span class="chip live">Model online</span>
-    <span class="chip">elo · K ${status.settings.k}</span>
+    <span class="chip">${esc(status.model)} model</span>
     <span class="chip">home court +${status.settings.home_court_points} pts</span>`;
 }
 
 function renderKpis(health, log) {
-  const elo = health.summary.elo, home = health.summary.always_home, s = log.summary;
+  const main = health.summary[health.model], elo = health.summary.elo, s = log.summary, es = log.elo_summary;
   const record = s.graded
-    ? `<span class="up">${pct(s.accuracy, 1)}</span> · ${s.locked} saved`
+    ? `<span class="up">${pct(s.accuracy, 1)}</span> · Elo ${es.graded ? pct(es.accuracy, 1) : '—'} · ${s.locked} saved`
     : `${s.locked} saved · grading starts after tip-off`;
   const live = key => s.graded ? ` · live ${num(s[key], key === 'spread_mae' ? 1 : 3)}` : '';
   $('kpis').innerHTML = `
     <div class="kpi"><label>Locked picks (live)</label><div class="v">${s.hits}–${s.misses}</div><div class="d">${record}</div></div>
-    <div class="kpi"><label>Brier score</label><div class="v">${num(elo.brier)}</div><div class="d">validation · always-home ${num(home.brier)}${live('brier')}</div></div>
-    <div class="kpi"><label>Avg spread error</label><div class="v">${num(elo.spread_mae, 1)}</div><div class="d">points per game · validation${live('spread_mae')}</div></div>
+    <div class="kpi"><label>Brier score</label><div class="v">${num(main.brier)}</div><div class="d">validation · Elo ${num(elo.brier)}${live('brier')}</div></div>
+    <div class="kpi"><label>Avg spread error</label><div class="v">${num(main.spread_mae, 1)}</div><div class="d">points per game · Elo ${num(elo.spread_mae, 1)}${live('spread_mae')}</div></div>
     <div class="kpi"><label>Calibration gap</label><div class="v">${pct(health.calibration_gap, 1)}</div><div class="d">avg |predicted − actual| · validation</div></div>`;
 }
 
@@ -47,10 +47,10 @@ function gameTag(g, favProb) {
   return {regular: 'REG', playoffs: 'PLAYOFFS', playin: 'PLAY-IN', cup_final: 'CUP FINAL'}[g.game_type] ?? '';
 }
 
-function teamRow(team, prob, isFav, isHome) {
+function teamRow(team, prob, isFav, isHome, eloProb) {
   return `<div class="row${isFav ? ' fav' : ''}">
     <div class="team"><div class="abbr">${esc(team.abbr)}</div>
-      <div><div class="tn">${esc(team.name)}</div><div class="tr">Elo ${team.elo}${isHome ? ' · home' : ''}</div></div></div>
+      <div><div class="tn">${esc(team.name)}</div><div class="tr">Elo ${team.elo}${isHome ? ' · home' : ''}${eloProb != null ? ' · Elo says ' + Math.round(eloProb * 100) + '%' : ''}</div></div></div>
     <div class="pct">${Math.round(prob * 100)}%</div></div>`;
 }
 
@@ -59,7 +59,7 @@ function renderTonight(t) {
   const locked = t.games.filter(g => g.locked).length;
   $('title').textContent = t.date === new Date().toLocaleDateString('en-CA', {timeZone: 'America/New_York'}) ? "Tonight's slate" : 'Next slate';
   $('subtitle').textContent = t.date
-    ? `${fmtDate(t.date, {weekday: 'long', month: 'short', day: 'numeric'})} · ${n} games · Elo through ${t.data_through ? fmtDate(t.data_through, {month: 'short', day: 'numeric'}) : '—'} · ${locked} locked`
+    ? `${fmtDate(t.date, {weekday: 'long', month: 'short', day: 'numeric'})} · ${n} games · results through ${t.data_through ? fmtDate(t.data_through, {month: 'short', day: 'numeric'}) : '—'} · ${locked} locked`
     : 'No games scheduled';
   if (!n) { $('games').innerHTML = '<div class="empty">No games on the schedule. Run `nba update` to fetch the latest.</div>'; return; }
 
@@ -78,8 +78,8 @@ function renderTonight(t) {
     const proj = g.proj_home == null ? '—' : `${g.proj_away}–${g.proj_home}`;
     return `<div class="game">
       <div class="gtop"><span>${esc(g.tip_et ?? '')}${at ? ' · ' + esc(at) : ''}</span><span>${gameTag(g, favProb)}</span></div>
-      ${teamRow(g.away, 1 - g.home_prob, !homeFav, false)}
-      ${teamRow(g.home, g.home_prob, homeFav, !g.neutral)}
+      ${teamRow(g.away, 1 - g.home_prob, !homeFav, false, g.elo_home_prob == null ? null : 1 - g.elo_home_prob)}
+      ${teamRow(g.home, g.home_prob, homeFav, !g.neutral, g.elo_home_prob)}
       <div class="bar"><i class="${homeFav ? 'a' : 'h'}" style="width:${(1 - g.home_prob) * 100}%"></i><i class="${homeFav ? 'h' : 'a'}" style="width:${g.home_prob * 100}%"></i></div>
       <div class="meta"><span>Spread <b>${esc(fav.abbr)} ${minus(g.home_margin)}</b></span><span>Proj <b>${proj}</b></span></div>
       <div class="why">${reasons}</div>
@@ -120,7 +120,7 @@ function renderCalibration(points) {
 function renderBrier(points, windowSize) {
   const svg = $('brier'); svg.innerHTML = '';
   $('brier-title').textContent = `Rolling Brier score (last ${windowSize} games, lower = better)`;
-  const vals = points.flatMap(p => [p.elo, p.home]).concat([0.25]);
+  const vals = points.flatMap(p => [p.model, p.elo, p.home]).concat([0.25]);
   const lo = Math.floor(Math.min(...vals) * 100) / 100, hi = Math.ceil(Math.max(...vals) * 100) / 100;
   const sx = i => X0 + i / Math.max(points.length - 1, 1) * (X1 - X0);
   const sy = v => Y0 + (hi - v) / (hi - lo) * (Y1 - Y0);
@@ -136,18 +136,19 @@ function renderBrier(points, windowSize) {
   el(svg, 'line', {x1: X0, x2: X1, y1: sy(0.25), y2: sy(0.25), stroke: '#2a3b55', 'stroke-dasharray': '2 3'});
   const line = (key, color, dash) => el(svg, 'polyline', {points: points.map((p, i) => sx(i) + ',' + sy(p[key])).join(' '), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-dasharray': dash || ''});
   line('home', '#55657d', '3 4');
-  line('elo', '#22d3ee');
+  line('elo', '#a78bfa');
+  line('model', '#22d3ee');
 }
 
 function renderHealth(h) {
-  $('health-seasons').textContent = `validation · ${h.seasons} · ${h.summary.elo.games.toLocaleString()} games`;
+  $('health-seasons').textContent = `validation · ${h.seasons} · ${h.summary[h.model].games.toLocaleString()} games`;
   renderCalibration(h.calibration);
   renderBrier(h.rolling, h.rolling_window);
-  const e = h.summary.elo, home = h.summary.always_home;
+  const m = h.summary[h.model], e = h.summary.elo, home = h.summary.always_home;
   $('scores').innerHTML = `
-    <div class="best">Elo accuracy<b>${pct(e.accuracy, 1)}</b>log loss ${num(e.log_loss)}</div>
-    <div>Always home<b>${pct(home.accuracy, 1)}</b>Brier ${num(home.brier)}</div>
-    <div>Coin flip<b>50.0%</b>Brier 0.250</div>`;
+    <div class="best">Margin model<b>${pct(m.accuracy, 1)}</b>Brier ${num(m.brier)} · log loss ${num(m.log_loss)}</div>
+    <div>Elo<b>${pct(e.accuracy, 1)}</b>Brier ${num(e.brier)} · log loss ${num(e.log_loss)}</div>
+    <div>Always home<b>${pct(home.accuracy, 1)}</b>Brier ${num(home.brier)} · coin flip 0.250</div>`;
 }
 
 function renderLog(log) {

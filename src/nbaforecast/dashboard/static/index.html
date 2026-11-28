@@ -9,7 +9,7 @@
 <body>
 <div class="app">
 <aside>
-  <div class="brand"><div class="logo">CF</div><div><b>Courtside</b><small>forecast · elo v1</small></div></div>
+  <div class="brand"><div class="logo">CF</div><div><b>Courtside</b><small>forecast · margin v1</small></div></div>
   <nav>
     <a href="#tonight" class="on"><span class="dot"></span>Tonight</a>
     <a href="#model"><span class="dot"></span>Model health</a>
@@ -41,12 +41,12 @@
       <div class="panel">
         <div style="font-size:13px;font-weight:500;margin-bottom:6px">Calibration: when it says X%, does it happen X% of the time?</div>
         <svg viewBox="0 0 320 220" width="100%" id="cal"></svg>
-        <div class="legend"><span><i style="background:var(--faint)"></i>perfect</span><span><i style="background:var(--cyan)"></i>Elo</span></div>
+        <div class="legend"><span><i style="background:var(--faint)"></i>perfect</span><span><i style="background:var(--cyan)"></i>margin model</span></div>
       </div>
       <div class="panel">
         <div style="font-size:13px;font-weight:500;margin-bottom:6px" id="brier-title">Rolling Brier score (lower = better)</div>
         <svg viewBox="0 0 320 220" width="100%" id="brier"></svg>
-        <div class="legend"><span><i style="background:var(--cyan)"></i>Elo</span><span><i style="background:var(--faint)"></i>always home</span><span><i style="background:var(--line2)"></i>coin flip 0.250</span></div>
+        <div class="legend"><span><i style="background:var(--cyan)"></i>margin model</span><span><i style="background:var(--violet)"></i>Elo</span><span><i style="background:var(--faint)"></i>always home</span><span><i style="background:var(--line2)"></i>coin flip 0.250</span></div>
       </div>
     </div>
     <div class="scores" id="scores"></div>

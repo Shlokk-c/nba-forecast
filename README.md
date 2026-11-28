@@ -2,19 +2,20 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data from stats.nba.com (via [`nba_api`](https://github.com/swar/nba_api)).
 
-> Status: **Phase 2 of 8 done: Elo model, honest backtest, first dashboard.** The margin model, simulators and injuries come next. See [PLAN.md](PLAN.md) for the full plan and [docs/walkthroughs/](docs/walkthroughs/) for a plain-English tour of each phase.
+> Status: **Phase 3 of 8 done: margin model.** Injuries and the Vegas benchmark come next, then the playoff and Cup simulators. See [PLAN.md](PLAN.md) for the full plan and [docs/walkthroughs/](docs/walkthroughs/) for a plain-English tour of each phase.
 
 ## Results so far
 
-Elo on the validation seasons (2019-20 to 2023-24, 6,276 games, never used for tuning):
+Validation seasons (2019-20 to 2023-24, 6,276 games, never used for tuning):
 
 | Model | Picks right | Brier (lower is better) | Spread error |
 |---|---|---|---|
-| **Elo** | **64.0%** | **0.222** | **10.8 pts** |
+| **Margin model** | **64.1%** | **0.221** | **10.8 pts** |
+| Elo | 64.0% | 0.222 | 10.8 pts |
 | Always pick the home team | 55.4% | 0.247 | — |
 | Coin flip | — | 0.250 | — |
 
-Calibration is within 1.0% on average: games called at 70% go the favorite's way about 70% of the time. The 2024-25 to 2026-27 seasons are locked as the final test.
+The margin model predicts the final score margin from readable parts in points (home court, opponent-adjusted strength, Elo, recent form, back-to-backs) and beats or ties Elo in every validation season. Calibration is within about 1% on average: games called at 70% go the favorite's way about 70% of the time. The 2024-25 to 2026-27 seasons are locked as the final test.
 
 ## Setup
 
@@ -35,7 +36,8 @@ uv run nba update      # first run downloads 2004-05 to today: ~150 requests, ab
 | `uv run nba check` | Runs the data checks on their own |
 | `uv run nba games LAL --last 10` | A team's recent games, to compare against nba.com |
 | `uv run nba today` | Today's games: pick, win chance, spread, projected score and the reasons. Saves forecasts to the prediction log before tip-off |
-| `uv run nba backtest` | Scores the model on past seasons against benchmarks, runs the no-peeking check, saves a calibration chart, logs the run |
+| `uv run nba backtest` | Scores the margin model (or `--model elo`) on past seasons against benchmarks, runs the no-peeking check, saves a calibration chart, logs the run |
+| `uv run nba inputs` | Adds the margin model's inputs one at a time and shows what each contributed |
 | `uv run nba tune` | Searches Elo settings on the tuning seasons (2005-2018) |
 | `uv run nba log` | How the forecasts saved before tip-off have done |
 | `uv run nba dashboard` | Opens the dashboard in a browser tab (local only, at http://127.0.0.1:8000) |

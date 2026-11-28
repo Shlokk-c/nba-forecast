@@ -6,18 +6,63 @@ it can be tuned after the fact.
 """
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from nbaforecast.config import EloSettings
+from nbaforecast.config import Config, EloSettings
 from nbaforecast.eval.metrics import calibration, calibration_gap, score, spread_mae
+from nbaforecast.models import margin as margin_model
 from nbaforecast.models.elo import EloRun, load_games, run_elo
 
 EASTERN = ZoneInfo("America/New_York")  # NBA game dates are US Eastern dates
 MODEL = "elo"
+
+
+@dataclass
+class ModelForecast:
+    """One model's forecasts for every game it covers, plus what's needed to explain them."""
+    model: str                      # "elo" or "margin"
+    predictions: pd.DataFrame
+    settings: object
+    last_result_date: str | None
+    home_court_points: float        # Elo's current home-court bonus, in points
+
+
+def run_models(conn, cfg: Config) -> dict[str, ModelForecast]:
+    """Run Elo over all history, and the margin model for the latest season."""
+    from nbaforecast.features.build import build_features, load_arenas, load_team_box
+
+    games = load_games(conn)
+    elo_run = run_elo(games, cfg.elo)
+    hc = elo_run.home_court / cfg.elo.points_per_elo
+    out = {"elo": ModelForecast("elo", elo_run.predictions, cfg.elo, elo_run.last_result_date, hc)}
+    if games.empty:
+        return out
+    features = build_features(games, load_team_box(conn), load_arenas(conn), cfg.elo, elo_run)
+    season = int(games["season"].max())
+    run = margin_model.run_margin(features, cfg.margin, (season, season))
+    if not run.predictions.empty:
+        out["margin"] = ModelForecast("margin", run.predictions, cfg.margin, elo_run.last_result_date, hc)
+    return out
+
+
+def main_forecast(models: dict[str, ModelForecast], cfg: Config) -> ModelForecast:
+    return models.get(cfg.main_model) or models["elo"]
+
+
+def reasons_for(fc: ModelForecast, row) -> list[tuple[str, float]]:
+    if fc.model == "margin":
+        return margin_model.reasons(row, fc.settings.groups)
+    return reasons(row, fc.settings)
+
+
+def lock_all(conn, models: dict[str, ModelForecast], now_utc: datetime | None = None) -> dict[str, int]:
+    """Lock today's forecasts from every model, so the live log can compare them."""
+    return {name: lock_predictions(conn, fc.predictions, fc.settings, now_utc, model=name)
+            for name, fc in models.items()}
 
 
 def eastern_today(now_utc: datetime | None = None) -> date:
@@ -27,10 +72,6 @@ def eastern_today(now_utc: datetime | None = None) -> date:
 def utc_stamp(moment: datetime) -> str:
     """The same format the schedule uses for tip-off, so the two compare as text."""
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def run_model(conn, settings: EloSettings) -> EloRun:
-    return run_elo(load_games(conn), settings)
 
 
 def team_lookup(conn) -> dict[int, dict[str, str]]:
@@ -84,7 +125,8 @@ def data_is_fresh(conn, today: date) -> tuple[bool, str]:
     return True, "ok"
 
 
-def lock_predictions(conn, run: EloRun, settings: EloSettings, now_utc: datetime | None = None) -> int:
+def lock_predictions(conn, predictions: pd.DataFrame, settings, now_utc: datetime | None = None,
+                     model: str = MODEL) -> int:
     """Save forecasts for today's games that haven't tipped off.
 
     Only today's: tomorrow's forecast should include tonight's results, and a saved
@@ -96,11 +138,11 @@ def lock_predictions(conn, run: EloRun, settings: EloSettings, now_utc: datetime
     fresh, _ = data_is_fresh(conn, today)
     if not fresh:
         return 0
-    p = run.predictions
+    p = predictions
     now = utc_stamp(now_utc)
     window = (p["status"] == "scheduled") & p["tip_utc"].notna() & (p["tip_utc"] > now) \
         & (p["game_date"] == today.isoformat())
-    rows = [(g.game_id, MODEL, now, g.tip_utc, g.game_date, int(g.home_team_id), int(g.away_team_id),
+    rows = [(g.game_id, model, now, g.tip_utc, g.game_date, int(g.home_team_id), int(g.away_team_id),
              float(g.home_prob), float(g.home_margin),
              None if pd.isna(g.proj_home) else float(g.proj_home),
              None if pd.isna(g.proj_away) else float(g.proj_away),
