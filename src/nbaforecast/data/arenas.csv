@@ -1,0 +1,55 @@
+team_id,team_abbr,first_season,last_season,city,latitude,longitude,timezone,note
+1610612737,ATL,2004,9999,Atlanta,33.7573,-84.3963,America/New_York,
+1610612738,BOS,2004,9999,Boston,42.3662,-71.0621,America/New_York,
+1610612751,NJN,2004,2009,New Jersey,40.8116,-74.0700,America/New_York,Meadowlands (East Rutherford); the NBA lists the city as New Jersey
+1610612751,NJN,2010,2011,Newark,40.7334,-74.1711,America/New_York,Prudential Center
+1610612751,BKN,2012,9999,Brooklyn,40.6826,-73.9754,America/New_York,
+1610612766,CHA,2004,2004,Charlotte,35.2042,-80.8458,America/New_York,Bobcats' first season at the old Charlotte Coliseum
+1610612766,CHA,2005,9999,Charlotte,35.2251,-80.8392,America/New_York,
+1610612741,CHI,2004,9999,Chicago,41.8807,-87.6742,America/Chicago,
+1610612739,CLE,2004,9999,Cleveland,41.4965,-81.6882,America/New_York,
+1610612742,DAL,2004,9999,Dallas,32.7905,-96.8103,America/Chicago,
+1610612743,DEN,2004,9999,Denver,39.7487,-105.0077,America/Denver,
+1610612765,DET,2004,2016,Auburn Hills,42.6967,-83.2456,America/Detroit,The Palace of Auburn Hills
+1610612765,DET,2017,9999,Detroit,42.3411,-83.0553,America/Detroit,
+1610612744,GSW,2004,2018,Oakland,37.7503,-122.2030,America/Los_Angeles,
+1610612744,GSW,2019,9999,San Francisco,37.7680,-122.3877,America/Los_Angeles,
+1610612745,HOU,2004,9999,Houston,29.7508,-95.3621,America/Chicago,
+1610612754,IND,2004,9999,Indianapolis,39.7640,-86.1555,America/Indiana/Indianapolis,
+1610612746,LAC,2004,2023,Los Angeles,34.0430,-118.2673,America/Los_Angeles,
+1610612746,LAC,2024,9999,Inglewood,33.9447,-118.3414,America/Los_Angeles,
+1610612747,LAL,2004,9999,Los Angeles,34.0430,-118.2673,America/Los_Angeles,
+1610612763,MEM,2004,9999,Memphis,35.1382,-90.0506,America/Chicago,
+1610612748,MIA,2004,9999,Miami,25.7814,-80.1870,America/New_York,
+1610612749,MIL,2004,9999,Milwaukee,43.0451,-87.9172,America/Chicago,
+1610612750,MIN,2004,9999,Minneapolis,44.9795,-93.2761,America/Chicago,
+1610612740,NOH,2004,2004,New Orleans,29.9490,-90.0821,America/Chicago,
+1610612740,NOK,2005,2006,Oklahoma City,35.4634,-97.5151,America/Chicago,Hornets moved to Oklahoma City after Hurricane Katrina
+1610612740,NOK,2005,2006,New Orleans,29.9490,-90.0821,America/Chicago,Occasional home games back in New Orleans
+1610612740,NOK,2005,2005,Baton Rouge,30.4133,-91.1800,America/Chicago,One home game at LSU after Hurricane Katrina
+1610612740,NOK,2005,2005,Norman,35.2059,-97.4423,America/Chicago,One home game at Oklahoma after Hurricane Katrina
+1610612740,NOP,2007,9999,New Orleans,29.9490,-90.0821,America/Chicago,
+1610612752,NYK,2004,9999,New York,40.7505,-73.9934,America/New_York,
+1610612760,SEA,2004,2007,Seattle,47.6221,-122.3540,America/Los_Angeles,Seattle SuperSonics
+1610612760,OKC,2008,9999,Oklahoma City,35.4634,-97.5151,America/Chicago,
+1610612753,ORL,2004,9999,Orlando,28.5392,-81.3839,America/New_York,
+1610612755,PHI,2004,9999,Philadelphia,39.9012,-75.1720,America/New_York,
+1610612756,PHX,2004,9999,Phoenix,33.4457,-112.0712,America/Phoenix,
+1610612757,POR,2004,9999,Portland,45.5316,-122.6668,America/Los_Angeles,
+1610612758,SAC,2004,2015,Sacramento,38.6490,-121.5180,America/Los_Angeles,Arco Arena
+1610612758,SAC,2016,9999,Sacramento,38.5802,-121.4997,America/Los_Angeles,
+1610612759,SAS,2004,9999,San Antonio,29.4270,-98.4375,America/Chicago,
+1610612759,SAS,2022,9999,Austin,30.2819,-97.7326,America/Chicago,A few Spurs home games a year at the Moody Center
+1610612761,TOR,2004,2019,Toronto,43.6435,-79.3791,America/Toronto,
+1610612761,TOR,2020,2020,Tampa,27.9427,-82.4518,America/New_York,Raptors played 2020-21 home games in Tampa (COVID border closure)
+1610612761,TOR,2021,9999,Toronto,43.6435,-79.3791,America/Toronto,
+1610612762,UTA,2004,9999,Salt Lake City,40.7683,-111.9011,America/Denver,
+1610612764,WAS,2004,9999,Washington,38.8981,-77.0209,America/New_York,
+,,2019,2019,Orlando,28.3369,-81.5568,America/New_York,2020 Orlando bubble (neutral)
+,,2023,2025,Las Vegas,36.1029,-115.1784,America/Los_Angeles,NBA Cup semifinals and final (neutral)
+,,2026,9999,Indianapolis,39.8386,-86.1688,America/Indiana/Indianapolis,NBA Cup final at Hinkle Fieldhouse
+,,2004,9999,Mexico City,19.4042,-99.0950,America/Mexico_City,International games (neutral)
+,,2004,9999,Paris,48.8387,2.3785,Europe/Paris,International games (neutral)
+,,2004,9999,London,51.5030,0.0032,Europe/London,International games (neutral)
+,,2004,9999,Manchester,53.4880,-2.2440,Europe/London,International games (neutral)
+,,2004,9999,Berlin,52.5053,13.4430,Europe/Berlin,International games (neutral)

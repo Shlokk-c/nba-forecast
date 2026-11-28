@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Courtside Forecast</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#070b12; --panel:#0e1520; --panel2:#121b29; --line:#1d2a3d; --line2:#2a3b55;
+  --text:#e6edf7; --muted:#8193ad; --faint:#55657d;
+  --cyan:#22d3ee; --cyan-dim:rgba(34,211,238,.14); --violet:#a78bfa; --violet-dim:rgba(167,139,250,.14);
+  --green:#34d399; --red:#f87171; --amber:#fbbf24;
+  --mono:'JetBrains Mono',ui-monospace,monospace; --sans:'Inter',system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14px;line-height:1.5;
+  background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
+  background-size:48px 48px;background-attachment:fixed}
+body::before{content:"";position:fixed;inset:0;background:radial-gradient(ellipse at top,rgba(7,11,18,.55),var(--bg) 70%);pointer-events:none;z-index:0}
+.app{position:relative;z-index:1;display:grid;grid-template-columns:220px minmax(0,1fr);min-height:100vh}
+aside{border-right:1px solid var(--line);background:rgba(10,15,24,.85);backdrop-filter:blur(6px);padding:20px 14px;position:sticky;top:0;height:100vh}
+.brand{display:flex;align-items:center;gap:10px;padding:0 8px 22px;border-bottom:1px solid var(--line);margin-bottom:16px}
+.logo{width:30px;height:30px;border-radius:8px;border:1px solid var(--cyan);display:grid;place-items:center;color:var(--cyan);font-family:var(--mono);font-size:13px;box-shadow:0 0 18px rgba(34,211,238,.25)}
+.brand b{font-weight:600;letter-spacing:.02em}
+.brand small{display:block;color:var(--faint);font-family:var(--mono);font-size:10.5px}
+nav a{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:8px;color:var(--muted);text-decoration:none;font-size:13.5px;margin-bottom:2px}
+nav a:hover{background:var(--panel2);color:var(--text)}
+nav a.on{background:var(--cyan-dim);color:var(--cyan)}
+nav .dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.7}
+.sys{position:absolute;bottom:18px;left:14px;right:14px;font-family:var(--mono);font-size:11px;color:var(--faint);border-top:1px solid var(--line);padding-top:12px}
+.sys div{display:flex;justify-content:space-between;margin:3px 0}
+.ok{color:var(--green)}
+main{padding:22px 28px 60px;max-width:1280px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:20px;flex-wrap:wrap}
+.top h1{font-size:22px;font-weight:600;margin:0;letter-spacing:-.01em}
+.top .sub{color:var(--muted);font-size:13px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{font-family:var(--mono);font-size:11.5px;color:var(--muted);border:1px solid var(--line2);padding:5px 10px;border-radius:999px;background:var(--panel)}
+.chip.live{color:var(--green);border-color:rgba(52,211,153,.4)}
+.chip.live::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:7px;box-shadow:0 0 8px var(--green);animation:p 2s infinite}
+@keyframes p{50%{opacity:.35}}
+.sample{background:rgba(251,191,36,.08);border:1px dashed rgba(251,191,36,.45);color:var(--amber);font-family:var(--mono);font-size:12px;padding:8px 12px;border-radius:8px;margin-bottom:20px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:28px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;position:relative;overflow:hidden}
+.kpi::after{content:"";position:absolute;left:0;top:0;height:2px;width:100%;background:linear-gradient(90deg,var(--cyan),transparent)}
+.kpi label{color:var(--muted);font-size:12px}
+.kpi .v{font-family:var(--mono);font-size:26px;font-weight:500;margin-top:4px}
+.kpi .d{font-family:var(--mono);font-size:11.5px;color:var(--faint)}
+.kpi .d .up{color:var(--green)}
+section{margin-bottom:34px;scroll-margin-top:20px}
+.sh{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px}
+.sh h2{font-size:15px;font-weight:600;margin:0;letter-spacing:.01em}
+.sh h2 span{font-family:var(--mono);color:var(--cyan);font-size:12px;margin-right:8px}
+.sh small{color:var(--faint);font-family:var(--mono);font-size:11.5px}
+.games{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.game{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;transition:border-color .15s}
+.game:hover{border-color:var(--line2)}
+.gtop{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--faint);margin-bottom:10px}
+.tag{color:var(--violet);border:1px solid rgba(167,139,250,.4);padding:1px 7px;border-radius:999px}
+.row{display:flex;align-items:center;justify-content:space-between;margin:4px 0}
+.team{display:flex;align-items:center;gap:10px}
+.abbr{width:34px;height:34px;border-radius:8px;background:var(--panel2);border:1px solid var(--line2);display:grid;place-items:center;font-family:var(--mono);font-size:11.5px;font-weight:500}
+.tn{font-weight:500}
+.tr{font-family:var(--mono);font-size:11px;color:var(--faint)}
+.pct{font-family:var(--mono);font-size:18px;font-weight:500}
+.fav .pct{color:var(--cyan)}
+.bar{height:6px;border-radius:999px;background:var(--panel2);overflow:hidden;display:flex;margin:12px 0 10px}
+.bar i{display:block;height:100%}
+.bar .a{background:var(--line2)}
+.bar .h{background:var(--cyan);box-shadow:0 0 10px rgba(34,211,238,.5)}
+.meta{display:flex;justify-content:space-between;font-family:var(--mono);font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:10px}
+.meta b{color:var(--text);font-weight:500}
+.why{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.why span{font-family:var(--mono);font-size:11px;padding:3px 8px;border-radius:6px;background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
+.why .p{color:var(--green)} .why .n{color:var(--red)}
+.inj{margin-top:8px;font-size:12px;color:var(--amber);font-family:var(--mono)}
+.two{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12.5px}
+th{text-align:right;color:var(--faint);font-weight:400;font-size:11px;padding:6px 8px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+td{text-align:right;padding:7px 8px;border-bottom:1px solid rgba(29,42,61,.6)}
+td.t{font-family:var(--sans);font-weight:500;text-align:left}
+.heat{border-radius:4px;padding:2px 6px;display:inline-block;min-width:48px}
+.bracket{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;align-items:center}
+.bcol{display:flex;flex-direction:column;gap:10px}
+.bcol h4{margin:0 0 2px;font-size:11px;color:var(--faint);font-family:var(--mono);font-weight:400}
+.match{border:1px solid var(--line2);border-radius:8px;overflow:hidden;background:var(--panel2)}
+.match div{display:flex;justify-content:space-between;padding:6px 9px;font-size:12.5px}
+.match div+div{border-top:1px solid var(--line)}
+.match .w{color:var(--cyan)}
+.match span:last-child{font-family:var(--mono);color:var(--muted)}
+.match .w span:last-child{color:var(--cyan)}
+.champ{text-align:center;border:1px solid var(--cyan);border-radius:10px;padding:14px 8px;background:var(--cyan-dim);box-shadow:0 0 24px rgba(34,211,238,.15)}
+.champ .n{font-size:16px;font-weight:600;margin:4px 0}
+.champ .s{font-family:var(--mono);font-size:11px;color:var(--muted)}
+.charts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.legend{display:flex;gap:14px;font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:8px;flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+svg text{font-family:var(--mono);font-size:10px;fill:var(--faint)}
+.res-w{color:var(--green)} .res-l{color:var(--red)}
+@media (max-width:980px){.app{grid-template-columns:1fr}aside{display:none}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.two,.charts{grid-template-columns:1fr}main{padding:16px}}
+</style>
+</head>
+<body>
+<div class="app">
+<aside>
+  <div class="brand"><div class="logo">CF</div><div><b>Courtside</b><small>forecast · v0.7</small></div></div>
+  <nav>
+    <a href="#tonight" class="on"><span class="dot"></span>Tonight</a>
+    <a href="#playoffs"><span class="dot"></span>Playoff odds</a>
+    <a href="#cup"><span class="dot"></span>NBA Cup</a>
+    <a href="#model"><span class="dot"></span>Model health</a>
+    <a href="#log"><span class="dot"></span>Prediction log</a>
+  </nav>
+  <div class="sys">
+    <div><span>data</span><span class="ok">● synced</span></div>
+    <div><span>last update</span><span>09:02</span></div>
+    <div><span>games stored</span><span>27,418</span></div>
+    <div><span>leak tests</span><span class="ok">42/42 pass</span></div>
+  </div>
+</aside>
+
+<main>
+  <div class="top">
+    <div><h1>Tonight's slate</h1><div class="sub">Saturday, Nov 28 · 9 games · predictions locked at 09:02</div></div>
+    <div class="chips"><span class="chip live">Model online</span><span class="chip">margin-model v0.7</span><span class="chip">σ = 12.5 pts</span></div>
+  </div>
+
+  <div class="sample">Mockup: every number on this page is made-up sample data to show the layout.</div>
+
+  <div class="kpis">
+    <div class="kpi"><label>Season record (picks)</label><div class="v">184–89</div><div class="d"><span class="up">67.4%</span> · Elo 65.1%</div></div>
+    <div class="kpi"><label>Brier score</label><div class="v">0.207</div><div class="d">lower is better · Vegas 0.201</div></div>
+    <div class="kpi"><label>Avg spread error</label><div class="v">10.9</div><div class="d">points per game</div></div>
+    <div class="kpi"><label>Calibration gap</label><div class="v">1.8%</div><div class="d">avg |predicted − actual|</div></div>
+  </div>
+
+  <section id="tonight">
+    <div class="sh"><h2><span>01</span>Game predictions</h2><small>sorted by tip-off · ET</small></div>
+    <div class="games">
+
+      <div class="game">
+        <div class="gtop"><span>7:00 PM · TD Garden</span><span>REG</span></div>
+        <div class="row"><div class="team"><div class="abbr">CHA</div><div><div class="tn">Hornets</div><div class="tr">Elo 1462 · B2B</div></div></div><div class="pct">21%</div></div>
+        <div class="row fav"><div class="team"><div class="abbr">BOS</div><div><div class="tn">Celtics</div><div class="tr">Elo 1641 · 2 days rest</div></div></div><div class="pct">79%</div></div>
+        <div class="bar"><i class="a" style="width:21%"></i><i class="h" style="width:79%"></i></div>
+        <div class="meta"><span>Spread <b>BOS −10.5</b></span><span>Proj <b>118–107</b></span></div>
+        <div class="why"><span class="p">+6.8 strength</span><span class="p">+2.4 home</span><span class="p">+1.3 rest</span></div>
+      </div>
+
+      <div class="game">
+        <div class="gtop"><span>8:00 PM · Ball Arena</span><span class="tag">TOSS-UP</span></div>
+        <div class="row"><div class="team"><div class="abbr">MIN</div><div><div class="tn">Timberwolves</div><div class="tr">Elo 1588</div></div></div><div class="pct">44%</div></div>
+        <div class="row fav"><div class="team"><div class="abbr">DEN</div><div><div class="tn">Nuggets</div><div class="tr">Elo 1597</div></div></div><div class="pct">56%</div></div>
+        <div class="bar"><i class="a" style="width:44%"></i><i class="h" style="width:56%"></i></div>
+        <div class="meta"><span>Spread <b>DEN −2.0</b></span><span>Proj <b>113–111</b></span></div>
+        <div class="why"><span class="p">+2.4 home</span><span class="p">+0.6 altitude/travel</span><span class="n">−1.0 injury</span></div>
+        <div class="inj">⚠ DEN starter questionable (−1.0 pts if out)</div>
+      </div>
+
+      <div class="game">
+        <div class="gtop"><span>10:00 PM · Chase Center</span><span>REG</span></div>
+        <div class="row fav"><div class="team"><div class="abbr">OKC</div><div><div class="tn">Thunder</div><div class="tr">Elo 1688</div></div></div><div class="pct">62%</div></div>
+        <div class="row"><div class="team"><div class="abbr">GSW</div><div><div class="tn">Warriors</div><div class="tr">Elo 1556 · B2B</div></div></div><div class="pct">38%</div></div>
+        <div class="bar"><i class="h" style="width:62%"></i><i class="a" style="width:38%"></i></div>
+        <div class="meta"><span>Spread <b>OKC −4.0</b></span><span>Proj <b>116–112</b></span></div>
+        <div class="why"><span class="p">+4.9 strength</span><span class="n">−2.4 road</span><span class="p">+1.5 opp B2B</span></div>
+      </div>
+
+    </div>
+  </section>
+
+  <section id="playoffs">
+    <div class="sh"><h2><span>02</span>Playoff and title odds</h2><small>10,000 season simulations</small></div>
+    <div class="panel">
+      <table>
+        <thead><tr><th>Team</th><th>Proj W–L</th><th>Make playoffs</th><th>2nd round</th><th>Conf finals</th><th>Finals</th><th>Title</th></tr></thead>
+        <tbody id="po"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="cup">
+    <div class="sh"><h2><span>03</span>NBA Cup knockout bracket</h2><small>single elimination · final at Hinkle Fieldhouse, Dec 11</small></div>
+    <div class="two">
+      <div class="panel">
+        <div class="bracket">
+          <div class="bcol"><h4>QF · DEC 4–5</h4>
+            <div class="match"><div class="w"><span>Thunder</span><span>71%</span></div><div><span>Rockets</span><span>29%</span></div></div>
+            <div class="match"><div class="w"><span>Nuggets</span><span>58%</span></div><div><span>Lakers</span><span>42%</span></div></div>
+            <div class="match"><div class="w"><span>Knicks</span><span>55%</span></div><div><span>Magic</span><span>45%</span></div></div>
+            <div class="match"><div class="w"><span>Celtics</span><span>64%</span></div><div><span>Pistons</span><span>36%</span></div></div>
+          </div>
+          <div class="bcol"><h4>SF · DEC 8–9</h4>
+            <div class="match"><div class="w"><span>Thunder</span><span>48%</span></div><div><span>Nuggets</span><span>26%</span></div></div>
+            <div class="match"><div class="w"><span>Celtics</span><span>39%</span></div><div><span>Knicks</span><span>31%</span></div></div>
+          </div>
+          <div class="bcol"><h4>CHAMPION</h4>
+            <div class="champ"><div class="s">MOST LIKELY</div><div class="n">Thunder</div><div class="s">29% to win Cup</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="panel">
+        <table>
+          <thead><tr><th>Cup win odds</th><th>Semis</th><th>Final</th><th>Champion</th></tr></thead>
+          <tbody>
+            <tr><td class="t">Thunder</td><td>71%</td><td>48%</td><td><span class="heat" style="background:rgba(34,211,238,.32)">29%</span></td></tr>
+            <tr><td class="t">Celtics</td><td>64%</td><td>39%</td><td><span class="heat" style="background:rgba(34,211,238,.24)">21%</span></td></tr>
+            <tr><td class="t">Knicks</td><td>55%</td><td>31%</td><td><span class="heat" style="background:rgba(34,211,238,.17)">15%</span></td></tr>
+            <tr><td class="t">Nuggets</td><td>58%</td><td>26%</td><td><span class="heat" style="background:rgba(34,211,238,.14)">12%</span></td></tr>
+            <tr><td class="t">Others (4)</td><td>—</td><td>—</td><td><span class="heat" style="background:rgba(34,211,238,.1)">23%</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="model">
+    <div class="sh"><h2><span>04</span>Model health</h2><small>is it actually good?</small></div>
+    <div class="charts">
+      <div class="panel">
+        <div style="font-size:13px;font-weight:500;margin-bottom:6px">Calibration: when it says X%, does it happen X% of the time?</div>
+        <svg viewBox="0 0 320 220" width="100%" id="cal"></svg>
+        <div class="legend"><span><i style="background:var(--line2)"></i>perfect</span><span><i style="background:var(--cyan)"></i>model</span></div>
+      </div>
+      <div class="panel">
+        <div style="font-size:13px;font-weight:500;margin-bottom:6px">Rolling Brier score (last 100 games, lower = better)</div>
+        <svg viewBox="0 0 320 220" width="100%" id="brier"></svg>
+        <div class="legend"><span><i style="background:var(--cyan)"></i>margin model</span><span><i style="background:var(--violet)"></i>Elo</span><span><i style="background:var(--faint)"></i>always home</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="log">
+    <div class="sh"><h2><span>05</span>Prediction log</h2><small>locked before tip-off · never edited</small></div>
+    <div class="panel">
+      <table>
+        <thead><tr><th>Date</th><th>Matchup</th><th>Pick</th><th>Prob</th><th>Spread</th><th>Final</th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><td>Nov 27</td><td class="t">MIL @ NYK</td><td>NYK</td><td>63%</td><td>−3.5</td><td>NYK 112–104</td><td class="res-w">✓ hit</td></tr>
+          <tr><td>Nov 27</td><td class="t">PHX @ DAL</td><td>DAL</td><td>58%</td><td>−2.0</td><td>PHX 109–101</td><td class="res-l">✗ miss</td></tr>
+          <tr><td>Nov 27</td><td class="t">SAC @ LAL</td><td>LAL</td><td>66%</td><td>−5.0</td><td>LAL 121–113</td><td class="res-w">✓ hit</td></tr>
+          <tr><td>Nov 26</td><td class="t">ATL @ CHI</td><td>ATL</td><td>52%</td><td>−0.5</td><td>ATL 118–117</td><td class="res-w">✓ hit</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+</div>
+
+<script>
+const po=[["Thunder","61–21",99,84,62,41,27],["Celtics","57–25",98,79,55,34,18],["Nuggets","54–28",95,66,38,19,10],["Knicks","52–30",93,61,34,17,8],["Cavaliers","51–31",91,57,30,14,6],["Timberwolves","49–33",86,48,22,9,4]];
+const heat=v=>`<span class="heat" style="background:rgba(34,211,238,${(0.06+v/100*0.4).toFixed(2)})">${v}%</span>`;
+document.getElementById('po').innerHTML=po.map(r=>`<tr><td class="t">${r[0]}</td><td>${r[1]}</td>${r.slice(2).map(v=>`<td>${heat(v)}</td>`).join('')}</tr>`).join('');
+
+const NS='http://www.w3.org/2000/svg';
+function el(svg,tag,attrs,text){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(text)e.textContent=text;svg.appendChild(e);return e}
+function axes(svg,xl,yl){for(let i=0;i<=4;i++){const y=20+i*45;el(svg,'line',{x1:36,x2:310,y1:y,y2:y,stroke:'#1d2a3d'});el(svg,'text',{x:30,y:y+3,'text-anchor':'end'},yl[i])}xl.forEach((t,i)=>el(svg,'text',{x:36+i*(274/(xl.length-1)),y:214,'text-anchor':'middle'},t))}
+
+const cal=document.getElementById('cal');
+axes(cal,['50%','60%','70%','80%','90%'],['90%','80%','70%','60%','50%']);
+const sx=p=>36+(p-50)/40*274, sy=p=>200-(p-50)/40*180;
+el(cal,'line',{x1:sx(50),y1:sy(50),x2:sx(90),y2:sy(90),stroke:'#55657d','stroke-dasharray':'4 4','stroke-width':1.5});
+const pts=[[54,53],[63,61.5],[72,73.4],[81,79.6],[88,89.1]];
+el(cal,'polyline',{points:pts.map(p=>sx(p[0])+','+sy(p[1])).join(' '),fill:'none',stroke:'#22d3ee','stroke-width':2});
+pts.forEach(p=>el(cal,'circle',{cx:sx(p[0]),cy:sy(p[1]),r:4,fill:'#070b12',stroke:'#22d3ee','stroke-width':2}));
+
+const br=document.getElementById('brier');
+axes(br,['Oct','Nov','Dec','Jan','Feb'],['.250','.235','.220','.205','.190']);
+const by=v=>20+(0.25-v)/0.06*180;
+function line(vals,color,dash){el(br,'polyline',{points:vals.map((v,i)=>(36+i*(274/(vals.length-1)))+','+by(v)).join(' '),fill:'none',stroke:color,'stroke-width':2,'stroke-dasharray':dash||''})}
+line([.246,.244,.247,.243,.245,.244,.246,.245,.244],'#55657d','3 4');
+line([.221,.216,.214,.213,.212,.211,.212,.211,.212],'#a78bfa');
+line([.218,.212,.209,.208,.207,.206,.207,.205,.206],'#22d3ee');
+
+const links=[...document.querySelectorAll('nav a')];
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){links.forEach(a=>a.classList.toggle('on',a.getAttribute('href')==='#'+e.target.id))}}),{rootMargin:'-40% 0px -55% 0px'});
+document.querySelectorAll('section').forEach(s=>io.observe(s));
+</script>
+</body>
+</html>

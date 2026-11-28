@@ -1,0 +1,11 @@
+# Every tunable number lives here, so nothing important is hidden in the code.
+
+data:
+  database: data/nba.sqlite      # the one SQLite file holding everything
+  raw_cache_dir: data/raw        # saved API responses, so nothing is downloaded twice
+  first_season: 2004             # 2004 means the 2004-05 season
+
+requests:
+  delay_seconds: 1.5             # minimum wait between requests to stats.nba.com
+  timeout_seconds: 45            # give up on a single request after this long
+  max_retries: 4                 # retries per request, waiting 5s, 10s, 20s, 40s

@@ -1,0 +1,14 @@
+# Raw NBA data and the database stay on this Mac (NBA.com terms; keeps the repo small)
+/data/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Generated reports that are large or temporary
+reports/raw/
+
+# macOS
+.DS_Store
