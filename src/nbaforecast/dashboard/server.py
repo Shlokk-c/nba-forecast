@@ -11,7 +11,7 @@ nothing is reachable from outside this Mac.
 """
 
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -35,7 +35,8 @@ app = FastAPI(title="nba-forecast dashboard")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 _cache: dict[str, tuple[float, object]] = {}
-_locks: dict[str, threading.Lock] = {"models": threading.Lock(), "health": threading.Lock()}
+_locks: dict[str, threading.Lock] = {"features": threading.Lock(), "models": threading.Lock(),
+                                     "health": threading.Lock()}
 
 
 def _conn():
@@ -56,6 +57,14 @@ def _cached(name: str, build):
         value = build()
         _cache[name] = (stamp, value)
         return value
+
+
+def _features():
+    return _cached("features", lambda: build_from_db(_conn(), load_config().elo))
+
+
+def _models():
+    return _cached("models", lambda: forecast.run_models(_conn(), load_config(), _features()))
 
 
 def _round(x, digits=4):
@@ -79,7 +88,7 @@ def status():
     finals, scheduled = conn.execute(
         "SELECT SUM(status = 'final'), SUM(status = 'scheduled') FROM games").fetchone()
     last_game = conn.execute("SELECT MAX(game_date) FROM games WHERE status = 'final'").fetchone()[0]
-    models = _cached("models", lambda: forecast.run_models(_conn(), cfg))
+    models = _models()
     fc = forecast.main_forecast(models, cfg)
     fresh, why = forecast.data_is_fresh(conn, forecast.eastern_today())
     peek = store.get_meta(conn, f"no_peeking_{fc.model}") or "not run yet"
@@ -101,7 +110,7 @@ def status():
 def tonight(date: str | None = None):
     cfg = load_config()
     conn = _conn()
-    models = _cached("models", lambda: forecast.run_models(_conn(), cfg))
+    models = _models()
     fc = forecast.main_forecast(models, cfg)
     elo_prob = models["elo"].predictions.set_index("game_id")["home_prob"]
     target = date or forecast.eastern_today().isoformat()
@@ -133,6 +142,10 @@ def tonight(date: str | None = None):
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
             "status": g.status, "home_pts": _int(g.home_pts), "away_pts": _int(g.away_pts),
             "locked": g.game_id in locked,
+            "out_home": [{"name": n, "points": round(v, 1)} for n, v in forecast.missing_in_points(getattr(g, "missing_home", ""), fc.injury_points)],
+            "out_away": [{"name": n, "points": round(v, 1)} for n, v in forecast.missing_in_points(getattr(g, "missing_away", ""), fc.injury_points)],
+            "tip_passed": isinstance(g.tip_utc, str) and g.tip_utc <= forecast.utc_stamp(datetime.now(timezone.utc)),
+            "has_report": bool(getattr(g, "has_report", 0) or 0),
         })
     return {"date": target, "model": fc.model, "data_through": fc.last_result_date, "games": out}
 
@@ -140,8 +153,7 @@ def tonight(date: str | None = None):
 def _health():
     cfg = load_config()
     first, last = cfg.splits.validate
-    features = build_from_db(_conn(), cfg.elo)
-    result = backtest_margin(features, cfg.margin, first, last, cfg.elo)
+    result = backtest_margin(_features(), cfg.margin, first, last, cfg.elo)
     g = result.games.sort_values(["game_date", "game_id"]).reset_index(drop=True)
     roll = lambda prob: ((g[prob] - g["home_won"]) ** 2).rolling(ROLLING_GAMES).mean()
     margin_r, elo_r, home_r = roll("home_prob"), roll("elo_prob"), roll("home_benchmark")

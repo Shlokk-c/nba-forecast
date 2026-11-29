@@ -68,3 +68,9 @@ def test_reasons_add_up_to_the_spread():
     row = run_elo(games, SETTINGS).predictions.iloc[-1]
     parts = forecast.reasons(row, SETTINGS)
     assert sum(v for _, v in parts) == pytest.approx(abs(row.home_margin))
+
+
+def test_missing_players_are_shown_in_points():
+    out = forecast.missing_in_points("LeBron James (0.022), Joel Embiid (0.018)", 80.0)
+    assert out == [("LeBron James", pytest.approx(1.76)), ("Joel Embiid", pytest.approx(1.44))]
+    assert forecast.missing_in_points("", 80.0) == [] and forecast.missing_in_points(None, 80.0) == []

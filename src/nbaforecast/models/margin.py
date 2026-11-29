@@ -42,9 +42,10 @@ FEATURE_GROUPS: dict[str, list[str]] = {
     "rest": ["b2b_home", "b2b_away", "rest_diff"],
     "travel": ["travel_diff", "tz_diff"],
     "elo": ["elo_diff"],
+    "injuries": ["inj_diff"],
 }
 GROUP_LABELS = {"home": "home", "strength": "strength", "four_factors": "four factors", "form": "form",
-                "rest": "rest", "travel": "travel", "elo": "elo"}
+                "rest": "rest", "travel": "travel", "elo": "elo", "injuries": "injuries"}
 FIRST_TRAIN_SEASON = 2005  # 2004-05 is the warm-up season: every team starts from scratch
 
 
@@ -102,6 +103,12 @@ def run_margin(features: pd.DataFrame, settings: MarginSettings, seasons: tuple[
     `features` comes from features.build.build_features (one row per game).
     """
     cols = feature_columns(settings.groups)
+    # Injuries: the weight is learned from hindsight absences (the only kind before 2019);
+    # forecasts use the injury report unless told otherwise. No report counts as nobody out.
+    if "inj_hind_diff" in features:
+        source = "inj_rep_diff" if settings.injury_source == "report" else "inj_hind_diff"
+        features = features.assign(inj_diff=features[source].fillna(0.0),
+                                   inj_train=features["inj_hind_diff"].fillna(0.0))
     finals = features[features["status"] == "final"]
     first = seasons[0] if seasons else FIRST_TRAIN_SEASON + 1
     last = seasons[1] if seasons else int(features["season"].max())
@@ -114,7 +121,8 @@ def run_margin(features: pd.DataFrame, settings: MarginSettings, seasons: tuple[
         train = finals[finals["season"].between(train_first, season - 1)]
         if len(train) < 500:
             continue
-        x = train[cols].to_numpy(float)
+        train_cols = ["inj_train" if c == "inj_diff" else c for c in cols]
+        x = train[train_cols].to_numpy(float)
         y = (train["home_pts"] - train["away_pts"]).to_numpy(float)
         w = fit_ridge(x, y, settings.ridge)
         fitted = x @ w
@@ -129,7 +137,8 @@ def run_margin(features: pd.DataFrame, settings: MarginSettings, seasons: tuple[
             game_sigma = sigma * np.sqrt(target["pace"].fillna(train_pace).to_numpy(float) / train_pace)
         pred = target[["game_id", "season", "game_date", "tip_utc", "game_type", "cup_stage", "status",
                        "home_team_id", "away_team_id", "neutral_site", "home_pts", "away_pts",
-                       "home_elo", "away_elo", "home_court_elo", "league_total", "data_through"]].copy()
+                       "home_elo", "away_elo", "home_court_elo", "league_total", "data_through"]
+                      + [c for c in ("missing_home", "missing_away", "report_utc", "has_report") if c in target]].copy()
         pred["home_margin"] = margin
         pred["sigma"] = game_sigma
         pred["margin_sigma"] = margin_sigma

@@ -55,6 +55,7 @@ class BacktestResult:
     calibration: pd.DataFrame
     warnings: list[str] = field(default_factory=list)
     model: str = "elo"
+    vegas: pd.DataFrame | None = None   # the model vs Vegas on games that have a line
 
     def headline(self, model: str | None = None) -> dict:
         return self.summary.set_index("model").loc[model or self.model].to_dict()
@@ -123,6 +124,21 @@ def evaluate(preds: pd.DataFrame, first: int, last: int, model: str, settings,
     return BacktestResult(first, last, settings, scored, summary, by_season, by_type, cal, warnings, model)
 
 
+def add_vegas(result: BacktestResult, odds: pd.DataFrame | None) -> BacktestResult:
+    """When lines were imported, score the model and Vegas on the games that have one."""
+    if odds is None or odds.empty:
+        return result
+    g = result.games.merge(odds, on="game_id", how="inner")
+    if g.empty:
+        return result
+    rows = [{"model": result.model, **score(g["home_prob"], g["home_won"]),
+             "spread_mae": spread_mae(g["home_margin"], g["actual_margin"])},
+            {"model": "vegas", **score(g["vegas_prob"], g["home_won"]),
+             "spread_mae": spread_mae(-g["home_spread"], g["actual_margin"])}]
+    result.vegas = pd.DataFrame(rows)
+    return result
+
+
 def backtest_elo(games: pd.DataFrame, settings: EloSettings, first: int, last: int,
                  game_types: tuple[str, ...] | None = None) -> BacktestResult:
     preds = run_elo(games, settings).predictions
@@ -140,11 +156,12 @@ def backtest_margin(features: pd.DataFrame, settings: MarginSettings, first: int
 
 
 def scramble_future(games: pd.DataFrame, cutoff_date: str, seed: int = 0,
-                    team_box: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+                    team_box: pd.DataFrame | None = None, player_box: pd.DataFrame | None = None):
     """Shuffle and randomly flip every result on or after `cutoff_date`.
 
-    Box scores of those games are shuffled among themselves too, so inputs built from
-    box scores (shooting, turnovers) get scrambled as well.
+    Box scores of those games are shuffled among themselves too (team and player), so
+    inputs built from box scores (shooting, turnovers, player value) get scrambled as well.
+    Returns (games, team_box, player_box).
     """
     rng = random.Random(seed)
     scrambled = games.copy()
@@ -154,16 +171,21 @@ def scramble_future(games: pd.DataFrame, cutoff_date: str, seed: int = 0,
     pts = [(a, h) if rng.random() < 0.5 else (h, a) for h, a in pts]  # also flip winners
     if pts:
         scrambled.loc[future, ["home_pts", "away_pts"]] = pts
-    box = None
-    if team_box is not None:
-        box = team_box.copy()
-        future_ids = set(scrambled.loc[future, "game_id"])
+    future_ids = set(scrambled.loc[future, "game_id"])
+
+    def shuffle_rows(box, keys):
+        if box is None:
+            return None
+        box = box.copy()
         rows = box.index[box["game_id"].isin(future_ids)]
-        stats = [c for c in box.columns if c not in ("game_id", "team_id")]
+        stats = [c for c in box.columns if c not in keys]
         order = list(rows)
         rng.shuffle(order)
         box.loc[rows, stats] = box.loc[order, stats].to_numpy()
-    return scrambled, box
+        return box
+
+    return scrambled, shuffle_rows(team_box, ("game_id", "team_id")), \
+        shuffle_rows(player_box, ("game_id", "team_id", "player_id"))
 
 
 def _changed(before: pd.DataFrame, after: pd.DataFrame, cutoff_date: str) -> int:
@@ -181,19 +203,26 @@ def shuffle_the_future(games: pd.DataFrame, settings: EloSettings, cutoff_date: 
     Forecasts for games up to and including the cutoff date must not change: none of them
     is allowed to know those results. Returns how many forecasts changed (0 = pass).
     """
-    scrambled, _ = scramble_future(games, cutoff_date, seed)
+    scrambled, _, _ = scramble_future(games, cutoff_date, seed)
     return _changed(model(games, settings).predictions, model(scrambled, settings).predictions, cutoff_date)
 
 
 def shuffle_the_future_margin(games: pd.DataFrame, team_box: pd.DataFrame, arenas: pd.DataFrame,
                               elo_settings: EloSettings, settings: MarginSettings, cutoff_date: str,
-                              seed: int = 0) -> int:
-    """The same check for the margin model: every input is rebuilt from scrambled data."""
+                              seed: int = 0, player_box: pd.DataFrame | None = None,
+                              injury_reports: pd.DataFrame | None = None) -> int:
+    """The same check for the margin model: every input is rebuilt from scrambled data.
+
+    Injury reports are published before tip-off, so they are inputs, not results, and
+    stay as they were.
+    """
     from nbaforecast.features.build import build_features
 
-    scrambled, box = scramble_future(games, cutoff_date, seed, team_box)
-    before = run_margin(build_features(games, team_box, arenas, elo_settings), settings).predictions
-    after = run_margin(build_features(scrambled, box, arenas, elo_settings), settings).predictions
+    scrambled, box, pbox = scramble_future(games, cutoff_date, seed, team_box, player_box)
+    before = run_margin(build_features(games, team_box, arenas, elo_settings, None, player_box, injury_reports),
+                        settings).predictions
+    after = run_margin(build_features(scrambled, box, arenas, elo_settings, None, pbox, injury_reports),
+                       settings).predictions
     return _changed(before, after, cutoff_date)
 
 

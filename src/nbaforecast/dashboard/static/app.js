@@ -83,9 +83,20 @@ function renderTonight(t) {
       <div class="bar"><i class="${homeFav ? 'a' : 'h'}" style="width:${(1 - g.home_prob) * 100}%"></i><i class="${homeFav ? 'h' : 'a'}" style="width:${g.home_prob * 100}%"></i></div>
       <div class="meta"><span>Spread <b>${esc(fav.abbr)} ${minus(g.home_margin)}</b></span><span>Proj <b>${proj}</b></span></div>
       <div class="why">${reasons}</div>
+      ${injuryLine(g)}
       ${foot ? `<div class="meta" style="border:0;padding-top:8px">${foot}</div>` : ''}
     </div>`;
   }).join('');
+}
+
+function injuryLine(g) {
+  // Each missing regular with the points the model says he's worth.
+  const list = players => players.map(p => `${esc(p.name)} −${p.points.toFixed(1)}`).join(', ');
+  const parts = [];
+  if (g.out_away.length) parts.push(`${esc(g.away.abbr)} out: ${list(g.out_away)}`);
+  if (g.out_home.length) parts.push(`${esc(g.home.abbr)} out: ${list(g.out_home)}`);
+  if (!parts.length && !g.has_report && g.status !== 'final' && !g.tip_passed) parts.push('no injury report yet');
+  return parts.map(p => `<div class="inj">⚠ ${p}</div>`).join('');
 }
 
 // --- charts (plain SVG, same style as the mockup) ---

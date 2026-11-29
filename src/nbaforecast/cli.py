@@ -77,6 +77,15 @@ def update(rebuild: bool = typer.Option(False, help="Reprocess every season from
     console.print(f"Updated {len(report.seasons)} season(s): {final:,} finished games, "
                   f"{scheduled:,} scheduled, {report.requests_made} downloads.")
     errors = _print_checks(conn)
+    try:
+        from nbaforecast.data.injuries import ReportFetcher, fetch_latest
+        from nbaforecast.seasons import current_season
+        report = fetch_latest(conn, ReportFetcher(cfg.raw_cache_dir / "injuries", delay=cfg.delay_seconds),
+                              season_label(current_season(date.today())))
+        if report is not None:
+            console.print(f"Injury report: {report.published:%b %-d, %-I:%M %p} ET, {len(report.rows)} players listed.")
+    except Exception as error:  # the injury report is useful, not essential
+        console.print(f"[yellow]Couldn't read the injury report: {error}[/]")
     if not errors:
         from nbaforecast import forecast
         saved = forecast.lock_all(conn, forecast.run_models(conn, cfg))
@@ -184,7 +193,9 @@ def backtest(
     )
     from nbaforecast.eval.calibration import save_calibration_chart
     from nbaforecast.eval.metrics import calibration_gap
-    from nbaforecast.features.build import build_features, load_arenas, load_team_box
+    from nbaforecast.features.build import (
+        build_features, load_arenas, load_injury_reports, load_player_box, load_player_names, load_team_box,
+    )
     from nbaforecast.models.elo import load_games
 
     if model not in ("elo", "margin"):
@@ -204,7 +215,8 @@ def backtest(
         result = backtest_elo(games, cfg.elo, first, last)
     else:
         team_box, arenas = load_team_box(conn), load_arenas(conn)
-        features = build_features(games, team_box, arenas, cfg.elo)
+        player_box, reports = load_player_box(conn), load_injury_reports(conn)
+        features = build_features(games, team_box, arenas, cfg.elo, None, player_box, reports, load_player_names(conn))
         result = backtest_margin(features, cfg.margin, first, last, cfg.elo)
 
     table = Table(title=f"Backtest {season_label(first)} to {season_label(last)} ({len(result.games):,} games)")
@@ -214,6 +226,18 @@ def backtest(
         table.add_row(f"[cyan]{r.model}[/]" if r.model == model else r.model, _pct(r.accuracy), _num(r.brier),
                       _num(r.log_loss), "—" if r.spread_mae != r.spread_mae else f"{r.spread_mae:.1f} pts")
     console.print(table)
+    from nbaforecast.data.odds import load_odds
+    from nbaforecast.eval.backtest import add_vegas
+    add_vegas(result, load_odds(conn))
+    if result.vegas is not None:
+        vt = Table(title=f"Against Vegas ({int(result.vegas.games.iloc[0]):,} games with an imported line)")
+        for col in ["Model", "Accuracy", "Brier", "Log loss", "Spread error"]:
+            vt.add_column(col, justify="right")
+        for r in result.vegas.itertuples():
+            vt.add_row(r.model, _pct(r.accuracy), _num(r.brier), _num(r.log_loss), f"{r.spread_mae:.1f} pts")
+        console.print(vt)
+    else:
+        console.print("[dim]No Vegas lines imported, so no Vegas benchmark (see `nba odds --help`).[/]")
 
     seasons_table = Table(title="By season")
     cols = ["Season", "Games", "Accuracy", "Brier"] + (["Elo Brier"] if model != "elo" else []) + ["Home acc.", "Home Brier"]
@@ -253,7 +277,8 @@ def backtest(
         if model == "elo":
             changed = sum(shuffle_the_future(games, cfg.elo, c, seed=i) for i, c in enumerate(cutoffs))
         else:
-            changed = sum(shuffle_the_future_margin(games, team_box, arenas, cfg.elo, cfg.margin, c, seed=i)
+            changed = sum(shuffle_the_future_margin(games, team_box, arenas, cfg.elo, cfg.margin, c, seed=i,
+                                                    player_box=player_box, injury_reports=reports)
                           for i, c in enumerate(cutoffs))
     verdict = "pass" if changed == 0 else "FAIL"
     store.set_meta(conn, f"no_peeking_{model}", f"{verdict} {datetime.now(timezone.utc):%Y-%m-%d}")
@@ -272,7 +297,7 @@ def backtest(
 def inputs():
     """Add the margin model's inputs one at a time and show what each contributed."""
     from nbaforecast.eval.backtest import backtest_margin, log_experiment
-    from nbaforecast.eval.inputs import KEEP_THRESHOLD, input_experiment
+    from nbaforecast.eval.inputs import KEEP_THRESHOLD, injury_comparison, input_experiment
     from nbaforecast.features.build import build_from_db
 
     cfg = load_config()
@@ -298,6 +323,19 @@ def inputs():
     result = backtest_margin(features, chosen, *cfg.splits.validate, cfg.elo)
     log_experiment(cfg.reports_dir / "experiments.csv", result, "inputs: chosen model on validation")
     console.print(f"Table: {out.relative_to(cfg.reports_dir.parent)}")
+
+    comparison = injury_comparison(features, chosen, cfg.elo, cfg.splits)
+    comparison.to_csv(cfg.reports_dir / "injury_hindsight.csv", index=False)
+    ct = Table(title=f"Injuries: the pre-game report vs hindsight ({cfg.splits.validate[0]}-{cfg.splits.validate[1]})")
+    for col in ["Variant", "Games", "Brier", "Accuracy", "Spread error"]:
+        ct.add_column(col, justify="left" if col == "Variant" else "right")
+    for scope, df in comparison.groupby("scope", sort=False):
+        ct.add_row(f"[bold]{scope}[/]", "", "", "", "")
+        for r in df.itertuples():
+            ct.add_row(f"  {r.variant}", f"{r.games:,}", f"{r.brier:.4f}", _pct(r.accuracy), f"{r.spread_mae:.2f}")
+    console.print(ct)
+    console.print("Hindsight knows who actually sat, which no forecast can. The gap between it and the "
+                  "report is how much a hindsight-only backtest would flatter the model.")
 
 
 @app.command()
@@ -382,7 +420,18 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
                       f"{pick} −{abs(g.home_margin):.1f}", proj, why, result)
     console.print(table)
     console.print(f"Home court is worth {fc.home_court_points:.1f} points right now. Projected scores are away–home. "
-                  f"The Elo column is Elo's chance for the same pick.")
+                  f"The Elo column is Elo's chance for the same pick. Missing players show the points they cost.")
+    if "missing_home" in games_today:
+        now = forecast.utc_stamp(datetime.now(timezone.utc))
+        for g in games_today.itertuples():
+            for side, tid in (("missing_away", g.away_team_id), ("missing_home", g.home_team_id)):
+                players = forecast.missing_in_points(getattr(g, side), fc.injury_points)
+                if players:
+                    console.print(f"  [yellow]{abbr(tid)} out:[/] " + ", ".join(f"{n} −{v:.1f}" for n, v in players))
+            upcoming = isinstance(g.tip_utc, str) and g.tip_utc > now
+            if not getattr(g, "has_report", 1) and g.status != "final" and upcoming:
+                console.print(f"  [dim]{abbr(g.away_team_id)} @ {abbr(g.home_team_id)}: no injury report 30+ min before "
+                              f"tip yet (run `nba injuries`)[/]")
 
     fresh, why = forecast.data_is_fresh(conn, forecast.eastern_today())
     if not fresh:
@@ -425,6 +474,60 @@ def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
     console.print(table)
     if s["graded"]:
         console.print(f"Accuracy {s['accuracy']:.1%} · Brier {s['brier']:.3f} · spread error {s['spread_mae']:.1f} pts")
+
+
+@app.command()
+def injuries(backfill: bool = typer.Option(False, help="Fetch every past report since 2019-20 (about an hour the first time)."),
+             since: str = typer.Option("2019-10-01", help="First date for --backfill."),
+             until: str = typer.Option(None, help="Last date for --backfill (default: today).")):
+    """Fetch the NBA's official injury report (today's newest, or all past ones)."""
+    from nbaforecast.data.injuries import ReportFetcher, backfill as run_backfill, fetch_latest
+    from nbaforecast.seasons import current_season
+
+    cfg = load_config()
+    conn = _connect()
+    fetcher = ReportFetcher(cfg.raw_cache_dir / "injuries", delay=cfg.delay_seconds)
+    if backfill:
+        def progress(i, n):
+            if i % 100 == 0 or i == n:
+                console.print(f"[cyan]{i}/{n}[/] reports ({fetcher.downloads} downloaded, the rest already saved)")
+        stats = run_backfill(conn, fetcher, date.fromisoformat(since), date.fromisoformat(until) if until else date.today(),
+                             on_progress=progress)
+        console.print(f"{stats['reports']} reports read, {stats['missing']} not published, {stats['unreadable']} unreadable, "
+                      f"{stats['rows']:,} player rows, {fetcher.downloads} downloads.")
+    report = fetch_latest(conn, fetcher, season_label(current_season(date.today())))
+    if report is None:
+        console.print("[yellow]No injury report listed right now.[/]")
+    else:
+        out = report.rows[report.rows["status"].isin(["Out", "Doubtful"])]
+        console.print(f"Latest report: {report.published:%b %-d, %-I:%M %p} ET · {len(report.rows)} players listed, "
+                      f"{len(out)} Out or Doubtful.")
+    unmatched = conn.execute("SELECT COUNT(*), SUM(player_id IS NULL), SUM(team_id IS NULL) FROM injury_reports").fetchone()
+    console.print(f"Stored: {unmatched[0]:,} rows · {unmatched[1] or 0:,} without a matched player · "
+                  f"{unmatched[2] or 0:,} without a matched team.")
+
+
+@app.command()
+def odds(path: str = typer.Argument(..., help="A CSV with date,home,away,home_spread[,home_moneyline,away_moneyline].")):
+    """Import Vegas lines from a file you downloaded, as a backtest benchmark."""
+    from pathlib import Path
+
+    from nbaforecast.data.odds import import_lines
+
+    file = Path(path).expanduser()
+    if not file.exists():
+        console.print(f"[red]No file at {file}.[/]")
+        raise typer.Exit(1)
+    try:
+        stats = import_lines(_connect(), file, source=file.name)
+    except ValueError as error:
+        console.print(f"[red]{error}[/]")
+        raise typer.Exit(1)
+    console.print(f"{stats['matched']:,} of {stats['lines']:,} lines matched to stored games.")
+    for line in stats["unmatched"][:10]:
+        console.print(f"  [yellow]no game found:[/] {line}")
+    if len(stats["unmatched"]) > 10:
+        console.print(f"  ...and {len(stats['unmatched']) - 10} more")
 
 
 @app.command()

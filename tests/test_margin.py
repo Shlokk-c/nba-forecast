@@ -75,3 +75,30 @@ def test_margin_forecasts_record_only_earlier_data(league):
     preds = run_margin(build_features(*league, ELO), SETTINGS).predictions
     used = preds["data_through"].dropna()
     assert (used < preds.loc[used.index, "game_date"]).all()
+
+
+def synthetic_player_box(games, seed=0):
+    """Six players per team; the best one sits about one game in eight."""
+    import random
+    rng = random.Random(seed)
+    rows = []
+    for g in games[games.status == "final"].itertuples(index=False):
+        for team, pts in ((g.home_team_id, g.home_pts), (g.away_team_id, g.away_pts)):
+            for i in range(6):
+                if i == 0 and rng.random() < 0.125:
+                    continue
+                share = [0.3, 0.2, 0.15, 0.15, 0.1, 0.1][i]
+                rows.append({"game_id": g.game_id, "player_id": team * 10 + i, "team_id": team,
+                             "minutes": 40 * share * 1.2, "pts": round(pts * share), "fgm": round(pts * share / 2.5),
+                             "ftm": 2, "fga": round(pts * share / 1.2), "fta": 3, "dreb": 4, "oreb": 1, "ast": 3,
+                             "stl": 1, "blk": 1, "pf": 2, "tov": 2})
+    return pd.DataFrame(rows)
+
+
+def test_injuries_input_passes_the_no_peeking_check(league):
+    games, team_box, arenas = league
+    pbox = synthetic_player_box(games)
+    with_injuries = MarginSettings(groups=("home", "strength", "rest", "elo", "injuries"), train_seasons=3,
+                                   injury_source="hindsight")
+    assert shuffle_the_future_margin(games, team_box, arenas, ELO, with_injuries, "2008-12-01",
+                                     player_box=pbox) == 0

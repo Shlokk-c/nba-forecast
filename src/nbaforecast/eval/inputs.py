@@ -19,7 +19,7 @@ from nbaforecast.eval.backtest import backtest_margin
 from nbaforecast.models.margin import FIRST_TRAIN_SEASON
 
 BASE_GROUPS = ("home", "strength")
-CANDIDATES = ("four_factors", "form", "rest", "travel", "elo")
+CANDIDATES = ("four_factors", "form", "rest", "travel", "elo", "injuries")
 KEEP_THRESHOLD = 0.0001
 TRAIN_WINDOWS = (3, 10)  # compared against the default of 6
 
@@ -31,7 +31,10 @@ def input_experiment(features: pd.DataFrame, elo_settings: EloSettings, splits: 
     rows = []
 
     def measure(settings: MarginSettings):
-        t = backtest_margin(features, settings, *tune, elo_settings)
+        # Before 2019 there are no injury reports, so the tuning seasons can only judge
+        # injuries by hindsight. Validation uses the setting as configured (the report).
+        tune_settings = replace(settings, injury_source="hindsight") if "injuries" in settings.groups else settings
+        t = backtest_margin(features, tune_settings, *tune, elo_settings)
         v = backtest_margin(features, settings, *validate, elo_settings)
         return t, v
 
@@ -65,3 +68,31 @@ def input_experiment(features: pd.DataFrame, elo_settings: EloSettings, splits: 
     for window in TRAIN_WINDOWS:
         try_change(f"train on {window} seasons (not {current.train_seasons})", replace(current, train_seasons=window))
     return pd.DataFrame(rows), current
+
+
+def injury_comparison(features: pd.DataFrame, settings: MarginSettings, elo_settings: EloSettings,
+                      splits: Splits) -> pd.DataFrame:
+    """How much does knowing who actually sat (hindsight) flatter the backtest?
+
+    On the validation seasons, compare the model without injuries, with injuries from the
+    pre-game report (what a forecast can really know), and with hindsight absences. Scored
+    on all games, and on the games that had a report 30+ minutes before tip-off.
+    """
+    without = replace(settings, groups=tuple(g for g in settings.groups if g != "injuries"))
+    with_inj = settings if "injuries" in settings.groups else replace(settings, groups=settings.groups + ("injuries",))
+    variants = {"no injuries": without,
+                "injuries from the report": replace(with_inj, injury_source="report"),
+                "injuries by hindsight": replace(with_inj, injury_source="hindsight")}
+    rows = []
+    for label, s in variants.items():
+        result = backtest_margin(features, s, *splits.validate, elo_settings)
+        games = result.games
+        if "has_report" not in games:
+            games = games.merge(features[["game_id", "has_report"]], on="game_id", how="left")
+        for scope, df in (("all games", games), ("games with a report", games[games["has_report"] == 1])):
+            won = df["home_won"]
+            rows.append({"variant": label, "scope": scope, "games": len(df),
+                         "brier": float(((df["home_prob"] - won) ** 2).mean()),
+                         "accuracy": float(((df["home_prob"] >= 0.5) == (won == 1)).mean()),
+                         "spread_mae": float((df["home_margin"] - df["actual_margin"]).abs().mean())})
+    return pd.DataFrame(rows)

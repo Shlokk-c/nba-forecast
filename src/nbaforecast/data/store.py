@@ -76,6 +76,31 @@ CREATE TABLE IF NOT EXISTS fetch_log (
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
+-- The NBA's official injury report, one row per player listed in one report.
+-- published_utc is the report's own publish time; a forecast only uses reports
+-- published at least 30 minutes before tip-off.
+CREATE TABLE IF NOT EXISTS injury_reports (
+    published_utc TEXT NOT NULL,
+    game_date     TEXT NOT NULL,
+    team_id       INTEGER,
+    team_name     TEXT,
+    player_id     INTEGER,            -- matched by name to player box scores; NULL if no match
+    player_name   TEXT NOT NULL,      -- as printed, e.g. "Bagley III, Marvin"
+    status        TEXT NOT NULL,      -- Out | Doubtful | Questionable | Probable | Available
+    PRIMARY KEY (published_utc, game_date, team_name, player_name)
+);
+CREATE INDEX IF NOT EXISTS injury_reports_by_game ON injury_reports (game_date, team_id);
+
+-- Vegas lines, imported from a file you provide (`nba odds FILE.csv`). Benchmark only.
+CREATE TABLE IF NOT EXISTS odds (
+    game_id        TEXT PRIMARY KEY,
+    source         TEXT NOT NULL,     -- the file it came from
+    home_spread    REAL NOT NULL,     -- -5.5 = home favored by 5.5
+    home_moneyline REAL,
+    away_moneyline REAL,
+    home_prob      REAL NOT NULL      -- win chance implied by the line
+);
+
 -- The prediction log: forecasts saved before tip-off and never edited (insert only).
 -- Rebuilding seasons never touches this table. Results come from `games` when read.
 CREATE TABLE IF NOT EXISTS predictions (

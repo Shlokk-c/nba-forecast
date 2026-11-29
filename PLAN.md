@@ -2,7 +2,7 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data. Planned for GitHub at `Shlokk-c/nba-forecast`.
 
-Status: **approved. Phases 0–3 done (data pipeline; Elo, backtest and dashboard; margin model); Phase 4 (injuries and Vegas) next.**
+Status: **approved. Phases 0–4 done (data pipeline; Elo, backtest and dashboard; margin model; injuries); Phase 5 (season and playoff simulator) next.**
 
 ---
 
@@ -28,9 +28,9 @@ Status: **approved. Phases 0–3 done (data pipeline; Elo, backtest and dashboar
 | Source | What it gives us | Rules we follow |
 |---|---|---|
 | **`nba_api`** | Results, team and player box scores, schedule, today's scoreboard, PIE (the NBA's own player impact stat) | No published rate limit. We send at most one request every 1–2 seconds, back off on errors, and save every raw response so nothing is downloaded twice. Personal, non-commercial use only. |
-| **NBA official injury report** (PDFs) | Each player's status for each game: Out, Doubtful, Questionable, Probable | Public. The archive probably starts around 2021-22; Phase 4 confirms it. |
+| **NBA official injury report** (PDFs) | Each player's status for each game: Out, Doubtful, Questionable, Probable | Public. *Phase 4:* the archive reaches back to the 2018-19 season; every report since 2019-20 is fetched (one request per 1.5 s) and saved. |
 | **Arena table** (a CSV we write by hand) | Latitude, longitude and time zone for 30 arenas plus Hinkle Fieldhouse | Plain facts, about 31 rows. |
-| **Vegas lines** (benchmark only) | Closing spread and moneyline | No verified free history. The best lead is a Kaggle dataset, which Phase 4 checks. Optional: the free tier of The Odds API (you would sign up yourself) for logging lines from now on. |
+| **Vegas lines** (benchmark only) | Closing spread and moneyline | *Phase 4:* no free, terms-clean history (Kaggle needs your account and was mostly scraped; clean sources are paid). Fallback: `nba odds FILE.csv` imports a file you download yourself. Optional: The Odds API's free tier for logging lines from now on. |
 | **Basketball-Reference** | Manual sanity checks in a browser only | Never scraped and never used as model input. |
 
 **Why downloading history is cheap:** one request returns every team's box score for a season, and one more returns every player's. All 22 seasons take about 45 requests.
@@ -96,7 +96,7 @@ Predict the final score margin from a few readable inputs. Each input is kept on
 4. **Recent form:** last-10-game net rating compared with the season figure.
 5. **Rest:** days off, plus a back-to-back flag for each team.
 6. **Travel:** miles flown and time zones crossed. Example: Miami → Portland is about 2,700 miles and 3 time zones.
-7. **Injuries:** expected minutes × PIE for each missing player, which estimates how many points of strength the team loses.
+7. **Injuries:** expected minutes × PIE for each missing player, which estimates how many points of strength the team loses. *Phase 4 result:* validation Brier 0.2209 → 0.2189 using the pre-game report; hindsight would have claimed 0.2182, overstating the gain by about a quarter. See `docs/walkthroughs/phase-4-injuries.md`.
 8. **Elo gap.**
 
 **From margin to win probability:** NBA games miss their expected margin by about 12.5 points (one standard deviation), so `P(win) = NormalCDF(predicted margin / 12.5)`.

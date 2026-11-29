@@ -29,11 +29,15 @@ class ModelForecast:
     settings: object
     last_result_date: str | None
     home_court_points: float        # Elo's current home-court bonus, in points
+    injury_points: float = 0.0      # points per unit of missing player value (the margin model's weight)
 
 
-def run_models(conn, cfg: Config) -> dict[str, ModelForecast]:
-    """Run Elo over all history, and the margin model for the latest season."""
-    from nbaforecast.features.build import build_features, load_arenas, load_team_box
+def run_models(conn, cfg: Config, features: pd.DataFrame | None = None) -> dict[str, ModelForecast]:
+    """Run Elo over all history, and the margin model for the latest season.
+
+    Pass `features` (from features.build.build_from_db) to reuse inputs already built.
+    """
+    from nbaforecast.features.build import build_from_db
 
     games = load_games(conn)
     elo_run = run_elo(games, cfg.elo)
@@ -41,11 +45,12 @@ def run_models(conn, cfg: Config) -> dict[str, ModelForecast]:
     out = {"elo": ModelForecast("elo", elo_run.predictions, cfg.elo, elo_run.last_result_date, hc)}
     if games.empty:
         return out
-    features = build_features(games, load_team_box(conn), load_arenas(conn), cfg.elo, elo_run)
+    features = build_from_db(conn, cfg.elo, elo_run) if features is None else features
     season = int(games["season"].max())
     run = margin_model.run_margin(features, cfg.margin, (season, season))
     if not run.predictions.empty:
-        out["margin"] = ModelForecast("margin", run.predictions, cfg.margin, elo_run.last_result_date, hc)
+        weight = run.fits[-1].weights.get("inj_diff", 0.0) if run.fits else 0.0
+        out["margin"] = ModelForecast("margin", run.predictions, cfg.margin, elo_run.last_result_date, hc, weight)
     return out
 
 
@@ -175,3 +180,11 @@ def log_summary(log: pd.DataFrame) -> dict:
         out["spread_mae"] = spread_mae(done["home_margin"], done["home_pts"] - done["away_pts"])
         out["calibration_gap"] = calibration_gap(calibration(done["home_prob"], done["home_won"].astype(int)))
     return out
+
+
+def missing_in_points(listed, points_per_value: float) -> list[tuple[str, float]]:
+    """'LeBron James (0.022), Joel Embiid (0.018)' -> [('LeBron James', 1.7), ('Joel Embiid', 1.4)]."""
+    import re
+    if not isinstance(listed, str) or not listed:
+        return []
+    return [(name.strip(), float(value) * points_per_value) for name, value in re.findall(r"([^,(]+?) \(([0-9.]+)\)", listed)]

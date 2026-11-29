@@ -23,10 +23,11 @@ elo:
 # Margin model (Phase 3). Input groups were added one at a time and kept only if they
 # improved the tuning seasons; `nba inputs` re-runs that experiment.
 margin:
-  groups: [home, strength, form, rest, elo]   # dropped: four_factors, travel (no gain)
+  groups: [home, strength, form, rest, elo, injuries]   # dropped: four_factors, travel (no gain)
   train_seasons: 6               # refit each season on this many earlier seasons
   ridge: 50                      # shrinkage on the weights
   pace_sigma: false              # scale the spread by expected pace (tested: no gain)
+  injury_source: report          # forecasts use the official report (hindsight is for comparison only)
 
 # Which model `nba today`, the dashboard and the prediction log lead with.
 main_model: margin

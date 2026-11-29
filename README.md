@@ -2,7 +2,7 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data from stats.nba.com (via [`nba_api`](https://github.com/swar/nba_api)).
 
-> Status: **Phase 3 of 8 done: margin model.** Injuries and the Vegas benchmark come next, then the playoff and Cup simulators. See [PLAN.md](PLAN.md) for the full plan and [docs/walkthroughs/](docs/walkthroughs/) for a plain-English tour of each phase.
+> Status: **Phase 4 of 8 done: injuries.** The playoff and Cup simulators come next. See [PLAN.md](PLAN.md) for the full plan and [docs/walkthroughs/](docs/walkthroughs/) for a plain-English tour of each phase.
 
 ## Results so far
 
@@ -10,12 +10,12 @@ Validation seasons (2019-20 to 2023-24, 6,276 games, never used for tuning):
 
 | Model | Picks right | Brier (lower is better) | Spread error |
 |---|---|---|---|
-| **Margin model** | **64.1%** | **0.221** | **10.8 pts** |
+| **Margin model** | **64.7%** | **0.219** | **10.7 pts** |
 | Elo | 64.0% | 0.222 | 10.8 pts |
 | Always pick the home team | 55.4% | 0.247 | — |
 | Coin flip | — | 0.250 | — |
 
-The margin model predicts the final score margin from readable parts in points (home court, opponent-adjusted strength, Elo, recent form, back-to-backs) and beats or ties Elo in every validation season. Calibration is within about 1% on average: games called at 70% go the favorite's way about 70% of the time. The 2024-25 to 2026-27 seasons are locked as the final test.
+The margin model predicts the final score margin from readable parts in points (home court, opponent-adjusted strength, Elo, recent form, back-to-backs, and missing players from the NBA's official injury report) and beats Elo in every validation season. Injuries use only the report published 30+ minutes before tip-off; using who actually sat instead would have overstated the gain by about a quarter. Calibration is within about 1% on average: games called at 70% go the favorite's way about 70% of the time. The 2024-25 to 2026-27 seasons are locked as the final test.
 
 ## Setup
 
@@ -37,7 +37,9 @@ uv run nba update      # first run downloads 2004-05 to today: ~150 requests, ab
 | `uv run nba games LAL --last 10` | A team's recent games, to compare against nba.com |
 | `uv run nba today` | Today's games: pick, win chance, spread, projected score and the reasons. Saves forecasts to the prediction log before tip-off |
 | `uv run nba backtest` | Scores the margin model (or `--model elo`) on past seasons against benchmarks, runs the no-peeking check, saves a calibration chart, logs the run |
-| `uv run nba inputs` | Adds the margin model's inputs one at a time and shows what each contributed |
+| `uv run nba inputs` | Adds the margin model's inputs one at a time and shows what each contributed, plus the injury report vs hindsight comparison |
+| `uv run nba injuries` | Fetches the newest official injury report (`--backfill` for every report since 2019-20) |
+| `uv run nba odds FILE.csv` | Imports Vegas lines you downloaded yourself, as a backtest benchmark |
 | `uv run nba tune` | Searches Elo settings on the tuning seasons (2005-2018) |
 | `uv run nba log` | How the forecasts saved before tip-off have done |
 | `uv run nba dashboard` | Opens the dashboard in a browser tab (local only, at http://127.0.0.1:8000) |
@@ -64,7 +66,7 @@ uv run nba update      # first run downloads 2004-05 to today: ~150 requests, ab
 
 ## Data and terms
 
-Raw data and the database stay on your machine (`data/` is gitignored) and are not redistributed. Data comes from stats.nba.com for personal, non-commercial use. Basketball-Reference is not used as a data source; its terms prohibit using its data for prediction models.
+Raw data and the database stay on your machine (`data/` is gitignored) and are not redistributed. Data comes from stats.nba.com and the NBA's public injury reports (official.nba.com), for personal, non-commercial use. There is no free, terms-clean source of historical Vegas lines, so the benchmarks are always-home and Elo unless you import a lines file yourself. Basketball-Reference is not used as a data source; its terms prohibit using its data for prediction models.
 
 ## Tests
 

@@ -24,6 +24,7 @@ class MarginSettings:
     train_seasons: int = 6        # fit on this many earlier seasons
     ridge: float = 50.0           # shrinkage, in "pseudo-games" per standardized input
     pace_sigma: bool = False      # scale sigma by expected pace (faster game, wider spread)
+    injury_source: str = "report"  # forecasts use "report" (knowable before tip-off) or "hindsight"
 
 
 @dataclass(frozen=True)
@@ -73,4 +74,5 @@ def _margin_settings(raw: dict) -> MarginSettings:
         train_seasons=int(raw.get("train_seasons", defaults.train_seasons)),
         ridge=float(raw.get("ridge", defaults.ridge)),
         pace_sigma=bool(raw.get("pace_sigma", defaults.pace_sigma)),
+        injury_source=str(raw.get("injury_source", defaults.injury_source)),
     )
