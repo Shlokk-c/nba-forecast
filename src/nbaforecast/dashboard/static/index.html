@@ -15,7 +15,7 @@
     <a href="#model"><span class="dot"></span>Model health</a>
     <a href="#log"><span class="dot"></span>Prediction log</a>
     <a href="#playoffs"><span class="dot"></span>Playoff odds</a>
-    <a class="soon" title="Arrives in Phase 6"><span class="dot"></span>NBA Cup<small>P6</small></a>
+    <a href="#cup"><span class="dot"></span>NBA Cup</a>
   </nav>
   <div class="sys" id="sys">
     <div><span>data</span><span>…</span></div>
@@ -43,8 +43,16 @@
     </div>
   </section>
 
+  <section id="cup">
+    <div class="sh"><h2><span>03</span>NBA Cup knockout bracket</h2><small>single elimination · final at Hinkle Fieldhouse, Dec 11</small></div>
+    <div class="two">
+      <div class="panel"><div class="bracket" id="cup-bracket"><div class="empty">Simulating…</div></div></div>
+      <div class="panel"><table><thead><tr><th>Cup win odds</th><th>Win QF</th><th>Win SF</th><th>Champion</th></tr></thead><tbody id="cup-odds"></tbody></table></div>
+    </div>
+  </section>
+
   <section id="model">
-    <div class="sh"><h2><span>03</span>Model health</h2><small id="health-seasons">validation seasons</small></div>
+    <div class="sh"><h2><span>04</span>Model health</h2><small id="health-seasons">validation seasons</small></div>
     <div class="charts">
       <div class="panel">
         <div style="font-size:13px;font-weight:500;margin-bottom:6px">Calibration: when it says X%, does it happen X% of the time?</div>
@@ -61,7 +69,7 @@
   </section>
 
   <section id="log">
-    <div class="sh"><h2><span>04</span>Prediction log</h2><small>locked before tip-off · never edited</small></div>
+    <div class="sh"><h2><span>05</span>Prediction log</h2><small>locked before tip-off · never edited</small></div>
     <div class="panel">
       <table>
         <thead><tr><th>Date</th><th class="l">Matchup</th><th>Pick</th><th>Prob</th><th>Spread</th><th>Final</th><th>Result</th></tr></thead>

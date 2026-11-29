@@ -53,6 +53,9 @@ def build_features(games: pd.DataFrame, team_box: pd.DataFrame, arenas: pd.DataF
     strength["adj_diff"] = strength["adj_home"] - strength["adj_away"]
     rest = rest_travel_features(games, arenas)
     out = base.merge(strength, on="game_id", how="left").merge(rest, on="game_id", how="left")
+    extra = [c for c in ("cup_group", "overtime_periods") if c in games]
+    if extra:
+        out = out.merge(games[["game_id"] + extra], on="game_id", how="left")
     if player_box is not None:
         avail = availability_features(games, player_box, injury_reports, player_names)
         avail["inj_hind_diff"] = avail["inj_away_hind"] - avail["inj_home_hind"]

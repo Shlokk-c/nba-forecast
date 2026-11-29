@@ -143,5 +143,5 @@ def load_games(conn) -> pd.DataFrame:
     """Every stored game, in the shape run_elo() expects."""
     return pd.read_sql_query(
         """SELECT game_id, season, game_date, tip_utc, game_type, cup_stage, status, home_team_id,
-                  away_team_id, home_pts, away_pts, neutral_site, arena_city
+                  away_team_id, home_pts, away_pts, neutral_site, arena_city, cup_group, overtime_periods
            FROM games ORDER BY game_date, game_id""", conn)

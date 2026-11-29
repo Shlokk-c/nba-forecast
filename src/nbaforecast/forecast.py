@@ -202,3 +202,27 @@ def season_odds(conn, cfg: Config, features: pd.DataFrame | None = None, sims: i
     snap = take_snapshot(features, fit.weights, fit.sigma, season, eastern_today().isoformat(),
                          cfg.elo.points_per_elo, live=True)
     return simulate(snap, sims or cfg.simulator.sims, tau=cfg.simulator.tau), snap
+
+
+def cup_odds(conn, cfg: Config, features: pd.DataFrame | None = None, sims: int | None = None):
+    """The current season's Cup: real group standings, the knockout field, and each team's odds.
+
+    Returns (CupResult, standings table, field) or None if this season has no Cup games.
+    """
+    from nbaforecast.features.build import build_from_db
+    from nbaforecast.sim.cup import cup_setup, knockout_field, real_standings, simulate_cup
+    from nbaforecast.sim.season import take_snapshot
+
+    features = build_from_db(conn, cfg.elo) if features is None else features
+    season = int(features["season"].max())
+    setup = cup_setup(features, season, None, live=True)
+    if setup.groups.empty:
+        return None
+    fit = margin_model.run_margin(features, cfg.margin, (season, season)).fits[0]
+    setup = cup_setup(features, season, None, live=True, weights=fit.weights)
+    snap = take_snapshot(features, fit.weights, fit.sigma, season, eastern_today().isoformat(),
+                         cfg.elo.points_per_elo, live=True)
+    result = simulate_cup(setup, snap, fit.margin_sigma, sims or cfg.simulator.sims, tau=cfg.simulator.tau)
+    table = real_standings(setup)
+    field = knockout_field(table) if setup.groups["status"].eq("final").all() else None
+    return result, table, field

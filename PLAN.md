@@ -2,7 +2,7 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data. Planned for GitHub at `Shlokk-c/nba-forecast`.
 
-Status: **approved. Phases 0–5 done (data pipeline; Elo, backtest and dashboard; margin model; injuries; season and playoff simulator); Phase 6 (NBA Cup simulator) next.**
+Status: **approved. Phases 0–6 done (data pipeline; Elo, backtest and dashboard; margin model; injuries; season and playoff simulator; NBA Cup simulator); Phase 7 (dashboard polish, README, final test) next.**
 
 ---
 
@@ -142,7 +142,7 @@ Each game gets a win probability, a spread, a predicted score, and the top reaso
 **How the model handles it:**
 - **It simulates margins, not just winners.** Point differential is the second tiebreaker, and it often decides the wild card. Each game's margin is drawn as predicted margin + random noise.
 - **Overtime falls out naturally.** A simulated margin that rounds to 0 means overtime: a winner is picked and 0 differential is recorded.
-- **Running up the score:** Phase 6 tests whether Cup margins vary more than normal games, and widens the noise if they do.
+- **Running up the score:** Phase 6 tests whether Cup margins vary more than normal games, and widens the noise if they do. *Phase 6 result:* they don't (spread ratio 0.92, 95% range 0.83–1.01), so no widening. Computed knockout fields match the real ones for 2023–2026. See `docs/walkthroughs/phase-6-cup.md`.
 - **Final venue:** the final gets no home court, except that the Pacers would get partial home court at Hinkle.
 - **Live updates:** completed group games are kept as real results, and only the remaining games are simulated.
 

@@ -102,3 +102,43 @@ def playoff_weighting_test(features: pd.DataFrame, run: MarginRun, tune: tuple[i
                          "accuracy": float(((x[col] >= 0.5) == (x["won"] == 1)).mean()),
                          "beta": float(x["beta"].mean()) if col == "adj_prob" else float("nan")})
     return pd.DataFrame(rows)
+
+
+def cup_outcomes(features: pd.DataFrame, season: int) -> tuple[set[int], int | None, str, str]:
+    """Quarterfinalists, champion, and the first group and knockout dates of a Cup."""
+    s = features[features["season"] == season]
+    ko = s[s["cup_stage"] == "knockout"].sort_values(["game_date", "game_id"])
+    quarters = set(ko.head(4)["home_team_id"]) | set(ko.head(4)["away_team_id"])
+    final = s[s["game_type"] == "cup_final"]
+    champion = None
+    if not final.empty and final.iloc[0].status == "final":
+        g = final.iloc[0]
+        champion = int(g.home_team_id if g.home_pts > g.away_pts else g.away_team_id)
+    return quarters, champion, s.loc[s["cup_stage"] == "group", "game_date"].min(), ko["game_date"].min()
+
+
+def backtest_cup(features: pd.DataFrame, run: MarginRun, seasons, taus=(0.0, 2.0, 4.0), sims: int = 4000,
+                 points_per_elo: float = 26.8) -> pd.DataFrame:
+    from nbaforecast.sim.cup import cup_setup, simulate_cup
+
+    fits = {f.season: f for f in run.fits}
+    rows = []
+    for season in seasons:
+        fit = fits.get(season)
+        quarters, champion, group_start, ko_start = cup_outcomes(features, season)
+        if fit is None or champion is None:
+            continue
+        for name, as_of in (("group start", group_start), ("knockouts start", ko_start)):
+            snap = take_snapshot(features, fit.weights, fit.sigma, season, as_of, points_per_elo, live=False)
+            setup = cup_setup(features, season, as_of, live=False, weights=fit.weights)
+            for tau in taus:
+                odds = simulate_cup(setup, snap, fit.margin_sigma, sims, tau=tau, seed=season).odds
+                made = odds["team_id"].isin(quarters).astype(float)
+                champ = (odds["team_id"] == champion).astype(float)
+                p_champ = float(odds.loc[odds["team_id"] == champion, "champion"].sum())
+                rows.append({"season": season, "snapshot": name, "tau": tau,
+                             "quarters_brier": float(((odds["quarters"] - made) ** 2).mean()),
+                             "champion_brier": float(((odds["champion"] - champ) ** 2).mean()),
+                             "champion_prob": p_champ,
+                             "champion_log_loss": -math.log(max(p_champ, 1 / sims))})
+    return pd.DataFrame(rows)

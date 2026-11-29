@@ -9,6 +9,7 @@ nothing is reachable from outside this Mac.
     /api/health    validation backtest: scores, calibration, rolling Brier (main model vs Elo vs home)
     /api/log       the prediction log and its record
     /api/playoffs  each team's odds to make the playoffs, reach each round, and win the title
+    /api/cup       NBA Cup group standings, the knockout field, and each team's odds
 """
 
 import threading
@@ -37,7 +38,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 _cache: dict[str, tuple[float, object]] = {}
 _locks: dict[str, threading.Lock] = {"features": threading.Lock(), "models": threading.Lock(),
-                                     "health": threading.Lock(), "playoffs": threading.Lock()}
+                                     "health": threading.Lock(), "playoffs": threading.Lock(), "cup": threading.Lock()}
 
 
 def _conn():
@@ -225,3 +226,33 @@ def playoffs():
                  "finals": _round(r.finals), "title": _round(r.title)} for r in result.odds.itertuples()]
         return {"sims": result.sims, "tau": result.tau, "games_played": len(snap.played), "teams": rows}
     return _cached("playoffs", build)
+
+
+@app.get("/api/cup")
+def cup():
+    def build():
+        cfg = load_config()
+        conn = _conn()
+        out = forecast.cup_odds(conn, cfg, _features())
+        if out is None:
+            return {"available": False}
+        result, table, field = out
+        teams = forecast.team_lookup(conn)
+        abbr = lambda t: teams.get(int(t), {}).get("abbr", "?")
+        name = lambda t: teams.get(int(t), {}).get("name", "?")
+        odds = {int(r.team_id): r for r in result.odds.itertuples()}
+        def side(t):
+            r = odds[int(t)]
+            return {"team": abbr(t), "name": name(t), "win_qf": _round(r.semis), "win_sf": _round(r.final),
+                    "champion": _round(r.champion)}
+        bracket = None
+        if field:
+            bracket = {c: {"quarters": [[side(s[0]), side(s[3])], [side(s[1]), side(s[2])]], "seeds": [abbr(t) for t in s]}
+                       for c, s in field.items()}
+        groups = [{"group": g, "teams": [{"place": int(r.place), "team": abbr(r.team_id), "wins": int(r.wins),
+                                          "losses": int(r.losses), "diff": int(r.diff)} for r in rows.itertuples()]}
+                  for g, rows in table.groupby("group")]
+        contenders = [dict(side(r.team_id), conference=r.conference) for r in result.odds.itertuples() if r.quarters > 0]
+        return {"available": True, "sims": result.sims, "bracket": bracket, "groups": groups,
+                "contenders": sorted(contenders, key=lambda c: -c["champion"])}
+    return _cached("cup", build)

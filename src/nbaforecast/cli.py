@@ -549,6 +549,74 @@ def _playoff_backtest(conn, cfg) -> None:
 
 
 @app.command()
+def cup(sims: int = typer.Option(None, help="Simulated Cups (default from config.yaml)."),
+        backtest: bool = typer.Option(False, "--backtest", help="Score the Cup simulator on past Cups instead.")):
+    """NBA Cup: group standings, the knockout field, and each team's odds."""
+    from nbaforecast import forecast
+
+    cfg = load_config()
+    conn = _connect()
+    if backtest:
+        _cup_backtest(conn, cfg)
+        return
+    with console.status("Simulating the Cup..."):
+        out = forecast.cup_odds(conn, cfg, sims=sims)
+    if out is None:
+        console.print("No NBA Cup games stored for this season.")
+        raise typer.Exit(0)
+    result, table, field = out
+    teams = forecast.team_lookup(conn)
+    abbr = lambda t: teams.get(t, {}).get("abbr", "?")
+
+    for group, rows in table.groupby("group"):
+        t = Table(title=group)
+        for col in ["", "Team", "W–L", "Diff", "Pts"]:
+            t.add_column(col, justify="left" if col == "Team" else "right")
+        for r in rows.itertuples():
+            t.add_row(str(r.place), abbr(r.team_id), f"{r.wins}–{r.losses}", f"{r.diff:+.0f}", f"{r.points:.0f}")
+        console.print(t)
+
+    odds = result.odds[result.odds["quarters"] > 0].copy()
+    if field:
+        seed = {t: (c, k + 1) for c, seeds in field.items() for k, t in enumerate(seeds)}
+        odds["seed"] = odds["team_id"].map(lambda t: f"{seed[t][0]} {seed[t][1]}" + (" (WC)" if seed[t][1] == 4 else ""))
+    else:
+        odds["seed"] = ""
+    t = Table(title=f"Knockout odds · {result.sims:,} simulated Cups")
+    for col in ["Team", "Seed", "Win QF", "Win SF", "Win Cup"]:
+        t.add_column(col, justify="left" if col == "Team" else "right")
+    for r in odds.sort_values("champion", ascending=False).itertuples():
+        t.add_row(abbr(r.team_id), r.seed, f"{r.semis:.0%}", f"{r.final:.0%}", f"[cyan]{r.champion:.0%}[/]")
+    console.print(t)
+    if field:
+        lines = []
+        for c, (s1, s2, s3, s4) in field.items():
+            lines.append(f"{c}: {abbr(s4)} @ {abbr(s1)}, {abbr(s3)} @ {abbr(s2)}")
+        console.print("Quarterfinals (the better seed hosts): " + "; ".join(lines) + ". Final: Dec 11, Hinkle Fieldhouse.")
+    console.print("Group standings use the Cup's rules: an overtime game counts as 0 point differential.")
+
+
+def _cup_backtest(conn, cfg) -> None:
+    from nbaforecast.eval.sim_backtest import backtest_cup
+    from nbaforecast.features.build import build_from_db
+    from nbaforecast.models.margin import run_margin
+
+    with console.status("Replaying the 2023-2025 Cups (a couple of minutes)..."):
+        features = build_from_db(conn, cfg.elo)
+        run = run_margin(features, cfg.margin, (2023, 2025))
+        bt = backtest_cup(features, run, (2023, 2024, 2025), points_per_elo=cfg.elo.points_per_elo)
+    bt.to_csv(cfg.reports_dir / "cup_backtest.csv", index=False)
+    t = Table(title="Cup backtest, 2023-2025 (3 tournaments: too few to tune on)")
+    for col in ["Season", "Snapshot", "Tau", "Quarterfinalist Brier", "Champion Brier", "Champion's odds"]:
+        t.add_column(col, justify="left" if col == "Snapshot" else "right")
+    for r in bt.itertuples():
+        t.add_row(str(r.season), r.snapshot, f"{r.tau:g}", f"{r.quarters_brier:.4f}" if r.snapshot == "group start" else "—",
+                  f"{r.champion_brier:.4f}", _pct(r.champion_prob))
+    console.print(t)
+    console.print("Saved: reports/cup_backtest.csv")
+
+
+@app.command()
 def injuries(backfill: bool = typer.Option(False, help="Fetch every past report since 2019-20 (about an hour the first time)."),
              since: str = typer.Option("2019-10-01", help="First date for --backfill."),
              until: str = typer.Option(None, help="Last date for --backfill (default: today).")):

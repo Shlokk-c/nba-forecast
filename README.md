@@ -2,7 +2,7 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data from stats.nba.com (via [`nba_api`](https://github.com/swar/nba_api)).
 
-> Status: **Phase 5 of 8 done: season and playoff simulator.** The NBA Cup simulator comes next. See [PLAN.md](PLAN.md) for the full plan and [docs/walkthroughs/](docs/walkthroughs/) for a plain-English tour of each phase.
+> Status: **Phase 6 of 8 done: NBA Cup simulator.** Dashboard polish and the one-time final test come next. See [PLAN.md](PLAN.md) for the full plan and [docs/walkthroughs/](docs/walkthroughs/) for a plain-English tour of each phase.
 
 ## Results so far
 
@@ -39,6 +39,7 @@ uv run nba update      # first run downloads 2004-05 to today: ~150 requests, ab
 | `uv run nba backtest` | Scores the margin model (or `--model elo`) on past seasons against benchmarks, runs the no-peeking check, saves a calibration chart, logs the run |
 | `uv run nba inputs` | Adds the margin model's inputs one at a time and shows what each contributed, plus the injury report vs hindsight comparison |
 | `uv run nba playoffs` | Simulates the rest of the season, the play-in and the playoffs 10,000 times: each team's odds to make the playoffs, reach each round and win the title (`--backtest` scores the simulator on past seasons) |
+| `uv run nba cup` | NBA Cup group standings under the Cup's rules (overtime counts as 0 differential), the knockout field, and each team's odds (`--backtest` replays the 2023-2025 Cups) |
 | `uv run nba injuries` | Fetches the newest official injury report (`--backfill` for every report since 2019-20) |
 | `uv run nba odds FILE.csv` | Imports Vegas lines you downloaded yourself, as a backtest benchmark |
 | `uv run nba tune` | Searches Elo settings on the tuning seasons (2005-2018) |
@@ -59,6 +60,8 @@ uv run nba update      # first run downloads 2004-05 to today: ~150 requests, ab
   - every team has a home-arena location
 
 Season simulator, backtested from a December 1 snapshot on past seasons: playoff spots Brier 0.114 (2005-2018) and 0.145 (2019-2023); the eventual champion had been given 24% and 17.5% on average (an even split would be 3.3%).
+
+NBA Cup: worked out from group results with the Cup's tiebreakers, the knockout field and home teams match the NBA's real ones for all four Cups (2023-2026).
 
 ## How the forecasts stay honest
 

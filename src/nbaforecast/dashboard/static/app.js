@@ -196,11 +196,38 @@ function renderPlayoffs(po) {
   $('po-note').textContent = `${po.sims.toLocaleString()} simulated seasons · from ${po.games_played} games played`;
 }
 
+function renderCup(cup) {
+  if (!cup.available) { $('cup-bracket').innerHTML = '<div class="empty">No NBA Cup this season.</div>'; return; }
+  const p = x => Math.round(x * 100) + '%';
+  const heat = v => `<span class="heat" style="background:rgba(34,211,238,${(0.06 + v * 0.6).toFixed(2)})">${p(v)}</span>`;
+  const match = (a, b, key) => {
+    const [w, l] = a[key] >= b[key] ? [a, b] : [b, a];
+    return `<div class="match"><div class="w"><span>${esc(w.team)}</span><span>${p(w[key])}</span></div>
+            <div><span>${esc(l.team)}</span><span>${p(l[key])}</span></div></div>`;
+  };
+  if (cup.bracket) {
+    const qf = ['East', 'West'].flatMap(c => cup.bracket[c].quarters.map(([a, b]) => match(a, b, 'win_qf'))).join('');
+    // Semifinals: the two likeliest finalists from each conference.
+    const sf = ['East', 'West'].map(c => {
+      const top = cup.contenders.filter(t => t.conference === c).sort((a, b) => b.win_sf - a.win_sf).slice(0, 2);
+      return match(top[0], top[1], 'win_sf');
+    }).join('');
+    const best = cup.contenders[0];
+    $('cup-bracket').innerHTML = `<div class="bcol"><h4>QF · DEC 4–5</h4>${qf}</div>
+      <div class="bcol"><h4>SF · LIKELIEST FINALISTS</h4>${sf}</div>
+      <div class="bcol"><h4>CHAMPION</h4><div class="champ"><div class="s">MOST LIKELY</div>
+        <div class="n">${esc(best.name)}</div><div class="s">${p(best.champion)} to win the Cup</div></div></div>`;
+  }
+  $('cup-odds').innerHTML = cup.contenders.map(t => `<tr><td class="t">${esc(t.team)}</td><td>${p(t.win_qf)}</td>
+    <td>${p(t.win_sf)}</td><td>${heat(t.champion)}</td></tr>`).join('');
+}
+
 async function load() {
   // Each section draws on its own, so one failing endpoint doesn't blank the page.
-  const [status, tonight, health, log, po] = await Promise.allSettled(
-    ['/api/status', '/api/tonight', '/api/health', '/api/log', '/api/playoffs'].map(getJSON));
-  const failed = [status, tonight, health, log, po].filter(r => r.status === 'rejected');
+  const [status, tonight, health, log, po, cup] = await Promise.allSettled(
+    ['/api/status', '/api/tonight', '/api/health', '/api/log', '/api/playoffs', '/api/cup'].map(getJSON));
+  const failed = [status, tonight, health, log, po, cup].filter(r => r.status === 'rejected');
+  if (cup.status === 'fulfilled') renderCup(cup.value);
   if (po.status === 'fulfilled') renderPlayoffs(po.value);
   if (status.status === 'fulfilled') renderSidebar(status.value);
   if (tonight.status === 'fulfilled') renderTonight(tonight.value);
