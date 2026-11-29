@@ -1,0 +1,9 @@
+{
+  "note": "The one-time final test on the locked seasons, run after the model was frozen (end of Phase 6). Numbers copied from `nba backtest --seasons 2024-2026 --final-test`; see reports/experiments.csv.",
+  "seasons": "2024-25 to 2026-27 (through Nov 27, 2026)",
+  "games": 2924,
+  "margin": {"accuracy": 0.674, "brier": 0.206, "log_loss": 0.599, "spread_mae": 11.2},
+  "elo": {"accuracy": 0.667, "brier": 0.210, "log_loss": 0.606, "spread_mae": 11.4},
+  "always_home": {"accuracy": 0.547, "brier": 0.248},
+  "calibration_gap": 0.012
+}

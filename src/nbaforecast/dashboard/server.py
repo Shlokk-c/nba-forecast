@@ -13,6 +13,7 @@ nothing is reachable from outside this Mac.
 """
 
 import threading
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -33,7 +34,13 @@ from nbaforecast.seasons import season_label
 STATIC = Path(__file__).with_name("static")
 ROLLING_GAMES = 500  # rolling Brier window: about five weeks of games
 
-app = FastAPI(title="nba-forecast dashboard")
+@asynccontextmanager
+async def lifespan(_app):
+    warm_up()
+    yield
+
+
+app = FastAPI(title="nba-forecast dashboard", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 _cache: dict[str, tuple[float, object]] = {}
@@ -131,13 +138,15 @@ def tonight(date: str | None = None):
         tip = None
         if isinstance(g.tip_utc, str):
             tip = datetime.fromisoformat(g.tip_utc.replace("Z", "+00:00")).astimezone(forecast.EASTERN).strftime("%-I:%M %p")
-        side = lambda tid, elo: {"id": int(tid), "abbr": teams.get(tid, {}).get("abbr", "?"),
-                                 "name": teams.get(tid, {}).get("name", "?"), "elo": round(elo)}
+        side = lambda tid, elo, b2b: {"id": int(tid), "abbr": teams.get(tid, {}).get("abbr", "?"),
+                                      "name": teams.get(tid, {}).get("name", "?"), "elo": round(elo),
+                                      "b2b": bool(b2b) if b2b == b2b else False}
         out.append({
             "game_id": g.game_id, "tip_et": tip, "arena": arenas.get(g.game_id),
             "game_type": g.game_type, "cup_stage": g.cup_stage if isinstance(g.cup_stage, str) else None,
             "neutral": bool(g.neutral_site),
-            "home": side(g.home_team_id, g.home_elo), "away": side(g.away_team_id, g.away_elo),
+            "home": side(g.home_team_id, g.home_elo, getattr(g, "b2b_home", 0)),
+            "away": side(g.away_team_id, g.away_elo, getattr(g, "b2b_away", 0)),
             "home_prob": round(g.home_prob, 4), "home_margin": round(g.home_margin, 1),
             "elo_home_prob": _round(elo_prob.get(g.game_id)),
             "proj_home": _round(g.proj_home, 0), "proj_away": _round(g.proj_away, 0),
@@ -149,7 +158,12 @@ def tonight(date: str | None = None):
             "tip_passed": isinstance(g.tip_utc, str) and g.tip_utc <= forecast.utc_stamp(datetime.now(timezone.utc)),
             "has_report": bool(getattr(g, "has_report", 0) or 0),
         })
-    return {"date": target, "model": fc.model, "data_through": fc.last_result_date, "games": out}
+    dates = sorted(fc.predictions.loc[fc.predictions["season"] == fc.predictions["season"].max(), "game_date"].unique())
+    earlier = [d for d in dates if d < (target or "")]
+    later = [d for d in dates if d > (target or "")]
+    return {"date": target, "model": fc.model, "data_through": fc.last_result_date, "games": out,
+            "today": forecast.eastern_today().isoformat(),
+            "prev_date": earlier[-1] if earlier else None, "next_date": later[0] if later else None}
 
 
 def _health():
@@ -184,7 +198,24 @@ def _health():
 
 @app.get("/api/health")
 def health():
-    return _cached("health", _health)
+    out = dict(_cached("health", _health))
+    final = load_config().reports_dir / "final_test.json"
+    if final.exists():
+        import json
+        out["final_test"] = json.loads(final.read_text())
+    return out
+
+
+def warm_up():
+    """Start the slow work (inputs, models, simulations) as soon as the server starts,
+    so the first page load doesn't wait for all of it."""
+    def run():
+        for step in (_features, _models, health, playoffs, cup):
+            try:
+                step()
+            except Exception:  # a failure shows up when the page asks; don't crash the server
+                pass
+    threading.Thread(target=run, daemon=True).start()
 
 
 @app.get("/api/log")

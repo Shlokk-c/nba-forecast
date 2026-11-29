@@ -48,16 +48,25 @@ function gameTag(g, favProb) {
 }
 
 function teamRow(team, prob, isFav, isHome, eloProb) {
+  const b2b = team.b2b ? ' · <span class="b2b">B2B</span>' : '';
   return `<div class="row${isFav ? ' fav' : ''}">
     <div class="team"><div class="abbr">${esc(team.abbr)}</div>
-      <div><div class="tn">${esc(team.name)}</div><div class="tr">Elo ${team.elo}${isHome ? ' · home' : ''}${eloProb != null ? ' · Elo says ' + Math.round(eloProb * 100) + '%' : ''}</div></div></div>
+      <div><div class="tn">${esc(team.name)}</div><div class="tr">Elo ${team.elo}${isHome ? ' · home' : ''}${b2b}${eloProb != null ? ' · Elo says ' + Math.round(eloProb * 100) + '%' : ''}</div></div></div>
     <div class="pct">${Math.round(prob * 100)}%</div></div>`;
 }
+
+let shownDate = null;
 
 function renderTonight(t) {
   const n = t.games.length;
   const locked = t.games.filter(g => g.locked).length;
-  $('title').textContent = t.date === new Date().toLocaleDateString('en-CA', {timeZone: 'America/New_York'}) ? "Tonight's slate" : 'Next slate';
+  shownDate = t.date;
+  $('title').textContent = t.date === t.today ? "Tonight's slate" : (t.date && t.date < t.today ? 'Past slate' : 'Upcoming slate');
+  $('day-prev').disabled = !t.prev_date;
+  $('day-next').disabled = !t.next_date;
+  $('day-prev').onclick = () => t.prev_date && loadTonight(t.prev_date);
+  $('day-next').onclick = () => t.next_date && loadTonight(t.next_date);
+  $('day-today').onclick = () => loadTonight(null);
   $('subtitle').textContent = t.date
     ? `${fmtDate(t.date, {weekday: 'long', month: 'short', day: 'numeric'})} · ${n} games · results through ${t.data_through ? fmtDate(t.data_through, {month: 'short', day: 'numeric'}) : '—'} · ${locked} locked`
     : 'No games scheduled';
@@ -156,10 +165,12 @@ function renderHealth(h) {
   renderCalibration(h.calibration);
   renderBrier(h.rolling, h.rolling_window);
   const m = h.summary[h.model], e = h.summary.elo, home = h.summary.always_home;
+  const ft = h.final_test;
   $('scores').innerHTML = `
-    <div class="best">Margin model<b>${pct(m.accuracy, 1)}</b>Brier ${num(m.brier)} · log loss ${num(m.log_loss)}</div>
-    <div>Elo<b>${pct(e.accuracy, 1)}</b>Brier ${num(e.brier)} · log loss ${num(e.log_loss)}</div>
-    <div>Always home<b>${pct(home.accuracy, 1)}</b>Brier ${num(home.brier)} · coin flip 0.250</div>`;
+    <div class="best">Margin model · validation<b>${pct(m.accuracy, 1)}</b>Brier ${num(m.brier)} · log loss ${num(m.log_loss)}</div>
+    <div>Elo · validation<b>${pct(e.accuracy, 1)}</b>Brier ${num(e.brier)} · always home ${pct(home.accuracy, 1)}</div>
+    ${ft ? `<div class="final" title="${esc(ft.note)}">Final test · ${esc(ft.seasons.split(' (')[0])}<b>${pct(ft.margin.accuracy, 1)}</b>Brier ${num(ft.margin.brier)} · Elo ${num(ft.elo.brier)} · ${ft.games.toLocaleString()} games, run once</div>`
+          : `<div>Always home<b>${pct(home.accuracy, 1)}</b>Brier ${num(home.brier)} · coin flip 0.250</div>`}`;
 }
 
 function renderLog(log) {
@@ -222,10 +233,19 @@ function renderCup(cup) {
     <td>${p(t.win_sf)}</td><td>${heat(t.champion)}</td></tr>`).join('');
 }
 
+async function loadTonight(date) {
+  try {
+    renderTonight(await getJSON('/api/tonight' + (date ? '?date=' + date : '')));
+  } catch (err) {
+    $('subtitle').textContent = 'Could not load that day: ' + err.message;
+  }
+}
+
 async function load() {
   // Each section draws on its own, so one failing endpoint doesn't blank the page.
+  const tonightUrl = '/api/tonight' + (shownDate ? '?date=' + shownDate : '');
   const [status, tonight, health, log, po, cup] = await Promise.allSettled(
-    ['/api/status', '/api/tonight', '/api/health', '/api/log', '/api/playoffs', '/api/cup'].map(getJSON));
+    ['/api/status', tonightUrl, '/api/health', '/api/log', '/api/playoffs', '/api/cup'].map(getJSON));
   const failed = [status, tonight, health, log, po, cup].filter(r => r.status === 'rejected');
   if (cup.status === 'fulfilled') renderCup(cup.value);
   if (po.status === 'fulfilled') renderPlayoffs(po.value);

@@ -2,7 +2,7 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data. Planned for GitHub at `Shlokk-c/nba-forecast`.
 
-Status: **approved. Phases 0–6 done (data pipeline; Elo, backtest and dashboard; margin model; injuries; season and playoff simulator; NBA Cup simulator); Phase 7 (dashboard polish, README, final test) next.**
+Status: **complete. All phases (0–7) done. Final test on 2024-25 to 2026-27: 67.4% accuracy, Brier 0.206 (Elo 66.7%, 0.210). See docs/RESULTS.md.**
 
 ---
 

@@ -138,7 +138,8 @@ def run_margin(features: pd.DataFrame, settings: MarginSettings, seasons: tuple[
         pred = target[["game_id", "season", "game_date", "tip_utc", "game_type", "cup_stage", "status",
                        "home_team_id", "away_team_id", "neutral_site", "home_pts", "away_pts",
                        "home_elo", "away_elo", "home_court_elo", "league_total", "data_through"]
-                      + [c for c in ("missing_home", "missing_away", "report_utc", "has_report") if c in target]].copy()
+                      + [c for c in ("missing_home", "missing_away", "report_utc", "has_report", "b2b_home", "b2b_away")
+                         if c in target]].copy()
         pred["home_margin"] = margin
         pred["sigma"] = game_sigma
         pred["margin_sigma"] = margin_sigma
