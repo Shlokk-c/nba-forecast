@@ -28,6 +28,12 @@ class MarginSettings:
 
 
 @dataclass(frozen=True)
+class SimSettings:
+    sims: int = 10_000
+    tau: float = 2.0
+
+
+@dataclass(frozen=True)
 class Splits:
     tune: tuple[int, int] = (2005, 2018)
     validate: tuple[int, int] = (2019, 2023)
@@ -45,6 +51,7 @@ class Config:
     elo: EloSettings = EloSettings()
     margin: MarginSettings = field(default_factory=MarginSettings)
     main_model: str = "elo"
+    simulator: SimSettings = SimSettings()
     splits: Splits = Splits()
     reports_dir: Path = PROJECT_ROOT / "reports"
 
@@ -63,6 +70,8 @@ def load_config(path: Path | None = None) -> Config:
         elo=EloSettings(**{k: float(v) for k, v in raw.get("elo", {}).items()}),
         margin=_margin_settings(raw.get("margin", {})),
         main_model=str(raw.get("main_model", "elo")),
+        simulator=SimSettings(int(raw.get("simulator", {}).get("sims", 10_000)),
+                              float(raw.get("simulator", {}).get("tau", 2.0))),
         splits=Splits(**{k: tuple(int(x) for x in v) for k, v in raw.get("splits", {}).items()}),
     )
 

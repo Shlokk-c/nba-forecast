@@ -14,7 +14,7 @@
     <a href="#tonight" class="on"><span class="dot"></span>Tonight</a>
     <a href="#model"><span class="dot"></span>Model health</a>
     <a href="#log"><span class="dot"></span>Prediction log</a>
-    <a class="soon" title="Arrives in Phase 5"><span class="dot"></span>Playoff odds<small>P5</small></a>
+    <a href="#playoffs"><span class="dot"></span>Playoff odds</a>
     <a class="soon" title="Arrives in Phase 6"><span class="dot"></span>NBA Cup<small>P6</small></a>
   </nav>
   <div class="sys" id="sys">
@@ -35,8 +35,16 @@
     <div class="games" id="games"></div>
   </section>
 
+  <section id="playoffs">
+    <div class="sh"><h2><span>02</span>Playoff and title odds</h2><small id="po-note">simulating…</small></div>
+    <div class="stack">
+      <div class="panel"><table><thead><tr><th>East</th><th>W–L</th><th>Playoffs</th><th>R2</th><th>Conf F</th><th>Finals</th><th>Title</th></tr></thead><tbody id="po-East"></tbody></table></div>
+      <div class="panel"><table><thead><tr><th>West</th><th>W–L</th><th>Playoffs</th><th>R2</th><th>Conf F</th><th>Finals</th><th>Title</th></tr></thead><tbody id="po-West"></tbody></table></div>
+    </div>
+  </section>
+
   <section id="model">
-    <div class="sh"><h2><span>02</span>Model health</h2><small id="health-seasons">validation seasons</small></div>
+    <div class="sh"><h2><span>03</span>Model health</h2><small id="health-seasons">validation seasons</small></div>
     <div class="charts">
       <div class="panel">
         <div style="font-size:13px;font-weight:500;margin-bottom:6px">Calibration: when it says X%, does it happen X% of the time?</div>
@@ -53,7 +61,7 @@
   </section>
 
   <section id="log">
-    <div class="sh"><h2><span>03</span>Prediction log</h2><small>locked before tip-off · never edited</small></div>
+    <div class="sh"><h2><span>04</span>Prediction log</h2><small>locked before tip-off · never edited</small></div>
     <div class="panel">
       <table>
         <thead><tr><th>Date</th><th class="l">Matchup</th><th>Pick</th><th>Prob</th><th>Spread</th><th>Final</th><th>Result</th></tr></thead>

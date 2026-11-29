@@ -188,3 +188,17 @@ def missing_in_points(listed, points_per_value: float) -> list[tuple[str, float]
     if not isinstance(listed, str) or not listed:
         return []
     return [(name.strip(), float(value) * points_per_value) for name, value in re.findall(r"([^,(]+?) \(([0-9.]+)\)", listed)]
+
+
+def season_odds(conn, cfg: Config, features: pd.DataFrame | None = None, sims: int | None = None):
+    """Simulate the rest of the current season and the playoffs. Returns (SimResult, Snapshot)."""
+    from nbaforecast.features.build import build_from_db
+    from nbaforecast.sim.season import simulate, take_snapshot
+
+    features = build_from_db(conn, cfg.elo) if features is None else features
+    season = int(features["season"].max())
+    run = margin_model.run_margin(features, cfg.margin, (season, season))
+    fit = run.fits[0]
+    snap = take_snapshot(features, fit.weights, fit.sigma, season, eastern_today().isoformat(),
+                         cfg.elo.points_per_elo, live=True)
+    return simulate(snap, sims or cfg.simulator.sims, tau=cfg.simulator.tau), snap

@@ -42,7 +42,9 @@ RECENT_NEEDED = 3
 REPORT_LEAD = timedelta(minutes=30)
 MISSING_STATUSES = ("Out", "Doubtful")
 AVAILABILITY_COLUMNS = ["game_id", "inj_home_hind", "inj_away_hind", "inj_home_rep", "inj_away_rep",
-                        "has_report", "report_utc", "missing_home", "missing_away"]
+                        "has_report", "report_utc", "missing_home", "missing_away", "top8_home", "top8_away"]
+PLAYOFF_ROTATION = 8
+MAX_PLAYOFF_MINUTES = 44.0
 
 
 def pie_numerator(df: pd.DataFrame) -> pd.Series:
@@ -94,6 +96,29 @@ def availability_features(games: pd.DataFrame, player_box: pd.DataFrame,
         minutes = mins[p] / g if g else last_min.get(p, 0.0)
         return max(pie - REPLACEMENT_PIE, 0.0) * minutes / 48.0
 
+    def top8_boost(team: int, regs: set[int]) -> float:
+        """How much stronger a team gets when its top 8 play all 240 minutes (playoff style)
+        instead of its regular-season minutes. Star-heavy teams gain most.
+
+        Example: a star worth 0.004 per minute goes from 34 to 40 minutes: +0.024.
+        """
+        rated = []
+        for p in regs:
+            g = appearances.get(p, 0)
+            minutes = mins[p] / g if g else last_min.get(p, 0.0)
+            per_minute = value(p) / minutes if minutes else 0.0
+            rated.append((minutes, per_minute))
+        if not rated:
+            return 0.0
+        regular = sum(m * v for m, v in rated)
+        top = sorted(rated, reverse=True)[:PLAYOFF_ROTATION]
+        total = sum(m for m, _ in top)
+        if total <= 0:
+            return 0.0
+        scale = 240.0 / total
+        playoff = sum(min(m * scale, MAX_PLAYOFF_MINUTES) * v for m, v in top)
+        return playoff - regular
+
     def regulars(team: int) -> set[int]:
         n = team_games[team]
         out = set()
@@ -116,10 +141,10 @@ def availability_features(games: pd.DataFrame, player_box: pd.DataFrame,
 
         for g in day.itertuples(index=False):
             report = _report_before(day_reports, g.tip_utc)
-            out_row = [g.game_id]
-            hind, rep, listed = {}, {}, {}
+            hind, rep, listed, top8 = {}, {}, {}, {}
             for team in (g.home_team_id, g.away_team_id):
                 regs = regulars(team)
+                top8[team] = top8_boost(team, regs) if getattr(g, "game_type", "regular") in ("playoffs", "playin") else float("nan")
                 if g.status == "final":
                     appeared = {p for p, _, _ in played[g.game_id].get(team, [])}
                     hind[team] = sum(value(p) for p in regs - appeared)
@@ -135,7 +160,7 @@ def availability_features(games: pd.DataFrame, player_box: pd.DataFrame,
                     rep[team], listed[team] = float("nan"), ""
             h, a = g.home_team_id, g.away_team_id
             rows.append((g.game_id, hind[h], hind[a], rep[h], rep[a], int(report is not None),
-                         report[0] if report else None, listed[h], listed[a]))
+                         report[0] if report else None, listed[h], listed[a], top8[h], top8[a]))
 
         # Only now learn from this date's games.
         for g in day.itertuples(index=False):

@@ -179,11 +179,29 @@ function renderLog(log) {
   $('lognote').textContent = `${s.locked} saved · ${s.graded} graded` + (s.graded ? ` · accuracy ${pct(s.accuracy, 1)} · Brier ${num(s.brier)}` : '');
 }
 
+function renderPlayoffs(po) {
+  const heat = v => {
+    const label = v == null ? '—' : v > 0 && v < 0.005 ? '<1%' : Math.round(v * 100) + '%';
+    const alpha = v == null ? 0 : (0.04 + v * 0.42).toFixed(2);
+    return `<span class="heat" style="background:rgba(34,211,238,${alpha})">${label}</span>`;
+  };
+  for (const conf of ['East', 'West']) {
+    const rows = po.teams.filter(t => t.conference === conf)
+      .sort((a, b) => b.title - a.title || b.make_playoffs - a.make_playoffs || b.wins - a.wins);
+    $('po-' + conf).innerHTML = rows.map(t => `<tr title="${esc(t.name)}: ${t.wins_low}–${t.wins_high} wins in 80% of seasons">
+      <td class="t">${esc(t.team)}</td><td>${Math.round(t.wins)}–${82 - Math.round(t.wins)}</td>
+      <td>${heat(t.make_playoffs)}</td><td>${heat(t.second_round)}</td><td>${heat(t.conf_finals)}</td>
+      <td>${heat(t.finals)}</td><td>${heat(t.title)}</td></tr>`).join('');
+  }
+  $('po-note').textContent = `${po.sims.toLocaleString()} simulated seasons · from ${po.games_played} games played`;
+}
+
 async function load() {
   // Each section draws on its own, so one failing endpoint doesn't blank the page.
-  const [status, tonight, health, log] = await Promise.allSettled(
-    ['/api/status', '/api/tonight', '/api/health', '/api/log'].map(getJSON));
-  const failed = [status, tonight, health, log].filter(r => r.status === 'rejected');
+  const [status, tonight, health, log, po] = await Promise.allSettled(
+    ['/api/status', '/api/tonight', '/api/health', '/api/log', '/api/playoffs'].map(getJSON));
+  const failed = [status, tonight, health, log, po].filter(r => r.status === 'rejected');
+  if (po.status === 'fulfilled') renderPlayoffs(po.value);
   if (status.status === 'fulfilled') renderSidebar(status.value);
   if (tonight.status === 'fulfilled') renderTonight(tonight.value);
   if (health.status === 'fulfilled') renderHealth(health.value);

@@ -29,6 +29,11 @@ margin:
   pace_sigma: false              # scale the spread by expected pace (tested: no gain)
   injury_source: report          # forecasts use the official report (hindsight is for comparison only)
 
+# Season and playoff simulator (Phase 5).
+simulator:
+  sims: 10000                    # simulated seasons per forecast
+  tau: 2.0                       # uncertainty in each team's strength, in points (picked by backtest)
+
 # Which model `nba today`, the dashboard and the prediction log lead with.
 main_model: margin
 

@@ -33,7 +33,7 @@ BOX_STATS = ["fgm", "fg3m", "fga", "fta", "ftm", "oreb", "dreb", "tov"]
 FORM_GAMES = 10
 STRENGTH_COLUMNS = [
     "game_id", "adj_home", "adj_away", "efg_diff", "tov_diff", "orb_diff", "ftr_diff",
-    "form_diff", "pace", "strength_through",
+    "form_diff", "form_home", "form_away", "pace", "strength_through",
 ]
 
 
@@ -143,7 +143,8 @@ def strength_features(games: pd.DataFrame, team_box: pd.DataFrame, prior_games: 
                     return 0.0
                 return float(np.mean(recent[t]) - total / count)
 
-            rows.append((g.game_id, ratings[idx[h]], ratings[idx[a]], *ff, form(h) - form(a),
+            fh, fa = form(h), form(a)
+            rows.append((g.game_id, ratings[idx[h]], ratings[idx[a]], *ff, fh - fa, fh, fa,
                          0.5 * (pace_of(h) + pace_of(a)), last_result_date))
 
         finished = [g for g in day_games if g.status == "final"]

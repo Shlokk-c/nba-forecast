@@ -8,6 +8,7 @@ nothing is reachable from outside this Mac.
     /api/tonight   today's games (or the next day with games) with forecasts and reasons
     /api/health    validation backtest: scores, calibration, rolling Brier (main model vs Elo vs home)
     /api/log       the prediction log and its record
+    /api/playoffs  each team's odds to make the playoffs, reach each round, and win the title
 """
 
 import threading
@@ -36,7 +37,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 _cache: dict[str, tuple[float, object]] = {}
 _locks: dict[str, threading.Lock] = {"features": threading.Lock(), "models": threading.Lock(),
-                                     "health": threading.Lock()}
+                                     "health": threading.Lock(), "playoffs": threading.Lock()}
 
 
 def _conn():
@@ -208,3 +209,19 @@ def log(limit: int = 50):
     summary = forecast.log_summary(entries) if not entries.empty else empty
     elo_summary = forecast.log_summary(elo_entries) if not elo_entries.empty else empty
     return {"model": cfg.main_model, "summary": clean(summary), "elo_summary": clean(elo_summary), "rows": rows}
+
+
+@app.get("/api/playoffs")
+def playoffs():
+    def build():
+        cfg = load_config()
+        conn = _conn()
+        result, snap = forecast.season_odds(conn, cfg, _features())
+        teams = forecast.team_lookup(conn)
+        rows = [{"team": teams.get(r.team_id, {}).get("abbr", "?"), "name": teams.get(r.team_id, {}).get("name", "?"),
+                 "conference": r.conference, "wins": round(r.wins, 1), "wins_low": int(r.wins_low),
+                 "wins_high": int(r.wins_high), "playin": _round(r.playin), "make_playoffs": _round(r.make_playoffs),
+                 "second_round": _round(r.second_round), "conf_finals": _round(r.conf_finals),
+                 "finals": _round(r.finals), "title": _round(r.title)} for r in result.odds.itertuples()]
+        return {"sims": result.sims, "tau": result.tau, "games_played": len(snap.played), "teams": rows}
+    return _cached("playoffs", build)

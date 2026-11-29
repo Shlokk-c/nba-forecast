@@ -62,7 +62,7 @@ def build_features(games: pd.DataFrame, team_box: pd.DataFrame, arenas: pd.DataF
     # The latest result date any part used. Both are strictly before the game's date.
     out["data_through"] = pd.concat([elo["data_through"], out["strength_through"]], axis=1).max(axis=1)
     out.loc[elo["data_through"].isna().values & out["strength_through"].isna().values, "data_through"] = None
-    feature_cols = ["efg_diff", "tov_diff", "orb_diff", "ftr_diff", "form_diff", "adj_diff",
+    feature_cols = ["efg_diff", "tov_diff", "orb_diff", "ftr_diff", "form_diff", "form_home", "form_away", "adj_diff",
                     "b2b_home", "b2b_away", "rest_diff", "travel_diff", "tz_diff"]
     out[feature_cols] = out[feature_cols].fillna(0.0)
     return out.drop(columns=["strength_through"])

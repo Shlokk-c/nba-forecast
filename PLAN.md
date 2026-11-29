@@ -2,7 +2,7 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data. Planned for GitHub at `Shlokk-c/nba-forecast`.
 
-Status: **approved. Phases 0–4 done (data pipeline; Elo, backtest and dashboard; margin model; injuries); Phase 5 (season and playoff simulator) next.**
+Status: **approved. Phases 0–5 done (data pipeline; Elo, backtest and dashboard; margin model; injuries; season and playoff simulator); Phase 6 (NBA Cup simulator) next.**
 
 ---
 
@@ -119,7 +119,7 @@ Each game gets a win probability, a spread, a predicted score, and the top reaso
   - **Example:** a team that wins 60% at home and 48% on the road wins the series **60.6%** of the time.
 - **Title odds:** simulate the rest of the regular season, then the play-in for seeds 7–10, then every round, 10,000 times.
 - **Seeding tiebreakers:** v1 uses head-to-head, then conference record, then a random draw. This is a known simplification.
-- **Playoff-specific weighting:** none in v1. Phase 5 tests a version that rates teams by their top 8 players at playoff-style minutes, and keeps it only if it beats the plain model on about 15 seasons of playoff games. Matchup effects are skipped because there are too few games to measure them.
+- **Playoff-specific weighting:** none in v1. Phase 5 tests a version that rates teams by their top 8 players at playoff-style minutes, and keeps it only if it beats the plain model on about 15 seasons of playoff games. Matchup effects are skipped because there are too few games to measure them. *Phase 5 result:* not kept; Brier barely moved and validation accuracy fell from 65.6% to 62.2% (`reports/playoff_weighting.csv`). Team-strength uncertainty in the simulator: 2 points, picked by backtest. See `docs/walkthroughs/phase-5-playoffs.md`.
 
 ### NBA Cup (2026 format, checked on nba.com)
 

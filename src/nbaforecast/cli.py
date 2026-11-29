@@ -15,6 +15,8 @@
 from collections import Counter
 from datetime import date, datetime, timezone
 
+import numpy as np
+
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -474,6 +476,76 @@ def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
     console.print(table)
     if s["graded"]:
         console.print(f"Accuracy {s['accuracy']:.1%} · Brier {s['brier']:.3f} · spread error {s['spread_mae']:.1f} pts")
+
+
+@app.command()
+def playoffs(sims: int = typer.Option(None, help="Simulated seasons (default from config.yaml)."),
+             conference: str = typer.Option(None, help="East or West (default: both)."),
+             backtest: bool = typer.Option(False, "--backtest", help="Score the simulator on past seasons instead.")):
+    """Odds for each team to make the playoffs, reach each round, and win the title."""
+    from nbaforecast import forecast
+
+    cfg = load_config()
+    conn = _connect()
+    if backtest:
+        _playoff_backtest(conn, cfg)
+        return
+    with console.status("Simulating the rest of the season..."):
+        result, snap = forecast.season_odds(conn, cfg, sims=sims)
+    teams = forecast.team_lookup(conn)
+    odds = result.odds
+    played = len(snap.played)
+    for conf in ("East", "West"):
+        if conference and conference.lower() != conf.lower():
+            continue
+        rows = odds[odds["conference"] == conf].sort_values(["title", "make_playoffs", "wins"], ascending=False)
+        table = Table(title=f"{conf} · {result.sims:,} simulated seasons")
+        for col in ["Team", "Proj. W–L", "Range", "Playoffs", "Play-in", "2nd round", "Conf. finals", "Finals", "Title"]:
+            table.add_column(col, justify="left" if col == "Team" else "right")
+        for r in rows.itertuples():
+            pct = lambda x: "<1%" if 0 < x < 0.005 else f"{x:.0%}"
+            table.add_row(teams.get(r.team_id, {}).get("abbr", "?"), f"{r.wins:.0f}–{82 - r.wins:.0f}",
+                          f"{r.wins_low:.0f}–{r.wins_high:.0f}", pct(r.make_playoffs), pct(r.playin),
+                          pct(r.second_round), pct(r.conf_finals), pct(r.finals), f"[cyan]{pct(r.title)}[/]")
+        console.print(table)
+    console.print(f"From {played} games played. Each simulated season gives every team a random strength shift "
+                  f"(spread {result.tau:g} points), because a rating measured now is uncertain. Range: 80% of "
+                  f"simulated seasons land between these win totals.")
+
+
+def _playoff_backtest(conn, cfg) -> None:
+    from nbaforecast.eval.sim_backtest import backtest_simulator, playoff_weighting_test
+    from nbaforecast.features.build import build_from_db
+    from nbaforecast.models.margin import FIRST_TRAIN_SEASON, run_margin
+
+    first, last = FIRST_TRAIN_SEASON + 1, cfg.splits.validate[1]
+    with console.status("Replaying past seasons (about a minute)..."):
+        features = build_from_db(conn, cfg.elo)
+        run = run_margin(features, cfg.margin, (first, last))
+        bt = backtest_simulator(features, run, range(first, last + 1), points_per_elo=cfg.elo.points_per_elo)
+        weighting = playoff_weighting_test(features, run, (first, cfg.splits.tune[1]), cfg.splits.validate)
+    bt["split"] = np.where(bt["season"] <= cfg.splits.tune[1], "tune", "validate")
+    cfg.reports_dir.mkdir(parents=True, exist_ok=True)
+    bt.to_csv(cfg.reports_dir / "simulator_backtest.csv", index=False)
+    weighting.to_csv(cfg.reports_dir / "playoff_weighting.csv", index=False)
+
+    summary = bt.groupby(["snapshot", "split", "tau"])[
+        ["playoffs_brier", "title_brier", "champion_prob", "wins_error"]].mean().reset_index()
+    t = Table(title="Simulator backtest: strength uncertainty (tau) by snapshot")
+    for col in ["Snapshot", "Split", "Tau", "Playoff-spot Brier", "Title Brier", "Champion's odds", "Wins miss"]:
+        t.add_column(col, justify="left" if col in ("Snapshot", "Split") else "right")
+    for r in summary.itertuples():
+        mark = " ←" if r.tau == cfg.simulator.tau else ""
+        t.add_row(r.snapshot, r.split, f"{r.tau:g}{mark}", f"{r.playoffs_brier:.4f}" if r.snapshot == "Dec 1" else "—",
+                  f"{r.title_brier:.4f}", _pct(r.champion_prob), f"{r.wins_error:.1f}" if r.snapshot == "Dec 1" else "—")
+    console.print(t)
+    w = Table(title="Playoff weighting: top 8 at playoff minutes vs the plain model (playoff games)")
+    for col in ["Split", "Model", "Games", "Brier", "Accuracy"]:
+        w.add_column(col, justify="left" if col in ("Split", "Model") else "right")
+    for r in weighting.itertuples():
+        w.add_row(r.split, r.model, f"{r.games:,}", f"{r.brier:.4f}", _pct(r.accuracy))
+    console.print(w)
+    console.print("Saved: reports/simulator_backtest.csv, reports/playoff_weighting.csv")
 
 
 @app.command()

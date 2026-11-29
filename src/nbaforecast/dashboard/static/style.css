@@ -112,3 +112,5 @@ th.l{text-align:left}
 .panel{overflow-x:auto}
 .games{grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))}
 main{min-width:0}
+.stack{display:grid;gap:16px}
+#playoffs td{white-space:nowrap}
