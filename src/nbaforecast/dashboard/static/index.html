@@ -9,7 +9,7 @@
 <body>
 <div class="app">
 <aside>
-  <div class="brand"><div class="logo">CF</div><div><b>Courtside</b><small>forecast · margin v1</small></div></div>
+  <div class="brand"><div class="logo">CF</div><div><b>Courtside</b><small id="brand-model">forecast · margin</small></div></div>
   <nav>
     <a href="#tonight" class="on"><span class="dot"></span>Tonight</a>
     <a href="#model"><span class="dot"></span>Model health</a>
@@ -39,11 +39,13 @@
 
   <section id="tonight">
     <div class="sh"><h2><span>01</span>Game predictions</h2><small>sorted by tip-off · ET</small></div>
+    <div class="note slate-note" id="slate-note"></div>
     <div class="games" id="games"></div>
   </section>
 
   <section id="playoffs">
     <div class="sh"><h2><span>02</span>Playoff and title odds</h2><small id="po-note">simulating…</small></div>
+    <div class="note odds-note">Playoff and Cup odds use the <span class="odds-model">margin</span> model: margin2 has no margin spread to simulate with.</div>
     <div class="stack">
       <div class="panel"><table><thead><tr><th>East</th><th>W–L</th><th>Playoffs</th><th>R2</th><th>Conf F</th><th>Finals</th><th>Title</th></tr></thead><tbody id="po-East"></tbody></table></div>
       <div class="panel"><table><thead><tr><th>West</th><th>W–L</th><th>Playoffs</th><th>R2</th><th>Conf F</th><th>Finals</th><th>Title</th></tr></thead><tbody id="po-West"></tbody></table></div>
@@ -51,7 +53,7 @@
   </section>
 
   <section id="cup">
-    <div class="sh"><h2><span>03</span>NBA Cup knockout bracket</h2><small>single elimination · final at Hinkle Fieldhouse, Dec 11</small></div>
+    <div class="sh"><h2><span>03</span>NBA Cup knockout bracket</h2><small>single elimination · final at Hinkle Fieldhouse, Dec 11 · <span class="odds-model">margin</span> model</small></div>
     <div class="two">
       <div class="panel"><div class="bracket" id="cup-bracket"><div class="empty">Simulating…</div></div></div>
       <div class="panel"><table><thead><tr><th>Cup win odds</th><th>Win QF</th><th>Win SF</th><th>Champion</th></tr></thead><tbody id="cup-odds"></tbody></table></div>
@@ -64,25 +66,27 @@
       <div class="panel">
         <div style="font-size:13px;font-weight:500;margin-bottom:6px">Calibration: when it says X%, does it happen X% of the time?</div>
         <svg viewBox="0 0 320 220" width="100%" id="cal"></svg>
-        <div class="legend"><span><i style="background:var(--faint)"></i>perfect</span><span><i style="background:var(--cyan)"></i>margin model</span></div>
+        <div class="legend"><span><i style="background:var(--faint)"></i>perfect</span><span><i style="background:var(--cyan)"></i><span class="health-model">margin model</span></span></div>
       </div>
       <div class="panel">
         <div style="font-size:13px;font-weight:500;margin-bottom:6px" id="brier-title">Rolling Brier score (lower = better)</div>
         <svg viewBox="0 0 320 220" width="100%" id="brier"></svg>
-        <div class="legend"><span><i style="background:var(--cyan)"></i>margin model</span><span><i style="background:var(--violet)"></i>Elo</span><span><i style="background:var(--faint)"></i>always home</span><span><i style="background:var(--line2)"></i>coin flip 0.250</span></div>
+        <div class="legend"><span><i style="background:var(--cyan)"></i><span class="health-model">margin model</span></span><span><i style="background:var(--violet)"></i>Elo</span><span><i style="background:var(--faint)"></i>always home</span><span><i style="background:var(--line2)"></i>coin flip 0.250</span></div>
       </div>
     </div>
     <div class="scores" id="scores"></div>
+    <div class="scores-challenger" id="scores-challenger"><div class="note">challenger validation: …</div></div>
   </section>
 
   <section id="log">
     <div class="sh"><h2><span>05</span>Prediction log</h2><small>locked before tip-off · never edited</small></div>
     <div class="panel">
       <table>
-        <thead><tr><th>Date</th><th class="l">Matchup</th><th>Pick</th><th>Prob</th><th>Spread</th><th>Final</th><th>Result</th></tr></thead>
+        <thead><tr><th>Date</th><th class="l">Matchup</th><th>Pick</th><th>Prob</th><th id="log-ch" title="the challenger's locked chance for the same pick">margin2</th><th>Spread</th><th>Final</th><th>Result</th></tr></thead>
         <tbody id="logrows"></tbody>
       </table>
       <div class="note" id="lognote"></div>
+      <div class="note h2h" id="h2h"></div>
     </div>
   </section>
 </main>

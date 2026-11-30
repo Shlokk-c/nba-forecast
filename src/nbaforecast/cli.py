@@ -10,8 +10,12 @@
     nba tune              search Elo settings on the tuning seasons
     nba log               how the saved forecasts have done
     nba dashboard         open the dashboard in a browser tab
+
+Three models are logged side by side: elo, margin and margin2. main_model in config.yaml
+leads; the other of margin and margin2 is the challenger (margin2 until a switch).
 """
 
+import re
 from collections import Counter
 from datetime import date, datetime, timezone
 
@@ -19,9 +23,10 @@ import numpy as np
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
-from nbaforecast.config import load_config
+from nbaforecast.config import MODEL_CHOICES, MODEL_NAMES, load_config
 from nbaforecast.data import store
 from nbaforecast.data.fetch import Fetcher, FetchError
 from nbaforecast.data.update import run_update
@@ -30,10 +35,32 @@ from nbaforecast.seasons import season_label
 
 app = typer.Typer(help="NBA forecasting model: data, predictions and simulations.", no_args_is_help=True)
 console = Console()
+MODELS = MODEL_NAMES
 
 
 def _connect():
     return store.connect(load_config().database)
+
+
+def _check_model(model: str | None) -> None:
+    if model is not None and model not in MODELS:
+        console.print(f"[red]--model must be {MODEL_CHOICES}.[/]")
+        raise typer.Exit(1)
+
+
+def _warn_skipped(models) -> None:
+    """The yellow warning for a model that ran without forecasts or wasn't locked (margin2
+    only, so far), and for a model's forecasts that left games out."""
+    for name, reason in getattr(models, "skipped", {}).items():
+        console.print(f"[yellow]{name} skipped: {escape(reason)}[/]")
+    for name, fc in models.items():
+        for note in getattr(fc, "notes", []):
+            console.print(f"[yellow]{name}: {escape(note)}[/]")
+
+
+def _cost(points: float) -> str:
+    """What a missing player costs his team, in points: '−1.2' (or '+0.3' if he helps by sitting)."""
+    return f"−{points:.1f}" if points >= 0 else f"+{-points:.1f}"
 
 
 def _print_checks(conn) -> int:
@@ -90,9 +117,16 @@ def update(rebuild: bool = typer.Option(False, help="Reprocess every season from
         console.print(f"[yellow]Couldn't read the injury report: {error}[/]")
     if not errors:
         from nbaforecast import forecast
-        saved = forecast.lock_all(conn, forecast.run_models(conn, cfg))
-        if any(saved.values()):
-            console.print("Saved to the prediction log: " + ", ".join(f"{n} {m}" for m, n in saved.items()))
+        # elo and margin are locked before margin2 is built; margin2's failures never cost them anything.
+        models, saved = forecast.run_and_lock(conn, cfg, status=console.status)
+        if sum(saved.values()):
+            console.print("Prediction log: " + ", ".join(f"{n} {m}" for m, n in saved.items()) +
+                          " new forecast(s) saved.")
+        else:   # say why, as `nba today` does: stale data (in yellow), no games today, or all locked already
+            fresh, _ = forecast.data_is_fresh(conn, forecast.eastern_today())
+            line = f"Not saved to the prediction log: {escape(forecast.why_nothing_saved(conn, models=models))}."
+            console.print(line if fresh else f"[yellow]{line}[/]")
+        _warn_skipped(models)
     raise typer.Exit(1 if errors else 0)
 
 
@@ -169,8 +203,15 @@ def games(team: str = typer.Argument(..., help="Team abbreviation, e.g. LAL"),
 
 
 def _parse_seasons(text: str) -> tuple[int, int]:
-    first, _, last = text.partition("-")
-    return int(first), int(last or first)
+    """'2019-2023' -> (2019, 2023) and '2021' -> (2021, 2021): seasons by start year, four
+    digits each, the first no later than the last. Anything else is a ValueError."""
+    match = re.fullmatch(r"(\d{4})(?:-(\d{4}))?", text.strip())
+    if not match:
+        raise ValueError(f"--seasons {text!r}: give seasons by start year, e.g. 2019-2023 or 2021.")
+    first, last = int(match[1]), int(match[2] or match[1])
+    if first > last:
+        raise ValueError(f"--seasons {text!r}: the first season comes after the last.")
+    return first, last
 
 
 def _pct(x) -> str:
@@ -183,39 +224,57 @@ def _num(x, digits=3) -> str:
 
 @app.command()
 def backtest(
-    model: str = typer.Option("margin", help="margin or elo."),
+    model: str = typer.Option("margin", help=f"{MODEL_CHOICES} (margin2: seasons up to 2023 only; takes a few "
+                              "minutes)."),
     seasons: str = typer.Option(None, help="e.g. 2019-2023 (default: the validation seasons)."),
-    final_test: bool = typer.Option(False, "--final-test", help="Unlock the test seasons. Meant to be run once, at the end."),
+    final_test: bool = typer.Option(False, "--final-test", help="Unlock the test seasons. Meant to be run once, at the "
+                                    "end. Not for margin2."),
     note: str = typer.Option("", help="A note saved with this run in reports/experiments.csv."),
 ):
     """Score a model on past seasons, check the no-peeking rule, and log the run."""
     from nbaforecast.eval.backtest import (
-        LockedSeasonsError, backtest_elo, backtest_margin, check_seasons_allowed, log_experiment, shuffle_the_future,
-        shuffle_the_future_margin,
+        backtest_elo, backtest_margin, backtest_margin2, check_margin2_seasons_allowed, check_seasons_allowed,
+        log_experiment, shuffle_the_future, shuffle_the_future_margin,
     )
     from nbaforecast.eval.calibration import save_calibration_chart
     from nbaforecast.eval.metrics import calibration_gap
     from nbaforecast.features.build import (
-        build_features, load_arenas, load_injury_reports, load_player_box, load_player_names, load_team_box,
+        add_margin2_from_tables, build_features, build_from_tables, load_arenas, load_injury_reports, load_player_box,
+        load_player_names, load_tables, load_team_box,
     )
     from nbaforecast.models.elo import load_games
 
-    if model not in ("elo", "margin"):
-        console.print("[red]--model must be margin or elo.[/]")
-        raise typer.Exit(1)
+    _check_model(model)
     cfg = load_config()
-    first, last = _parse_seasons(seasons) if seasons else cfg.splits.validate
-    try:
+    try:   # refused before any work is done
+        first, last = _parse_seasons(seasons) if seasons else cfg.splits.validate
+        if model == "margin2":
+            check_margin2_seasons_allowed(last, cfg.splits, final_test)
         check_seasons_allowed(first, last, cfg.splits, final_test)
-    except LockedSeasonsError as error:
-        console.print(f"[red]{error}[/]")
+    except ValueError as error:   # a refused season (LockedSeasonsError) or one that can't be read
+        console.print(f"[red]{escape(str(error))}[/]")
+        raise typer.Exit(1)
+    if model == "margin2" and not cfg.margin2.enabled:
+        console.print("[red]margin2 is turned off in config.yaml (margin2.enabled: false).[/]")
         raise typer.Exit(1)
 
     conn = _connect()
-    games = load_games(conn)
-    if model == "elo":
+    if model == "margin2":
+        with console.status("Building margin2's inputs and forecasts (about a minute on the full database)..."):
+            tables = load_tables(conn)
+            try:
+                if not tables.has_player_box:
+                    raise ValueError("no player box scores in the database yet (run `nba update`)")
+                features = add_margin2_from_tables(build_from_tables(tables, cfg.elo), tables, cfg.margin2)
+                result = backtest_margin2(features, cfg.margin2, first, last, cfg.elo)
+            except ValueError as error:   # e.g. nothing to score in those seasons
+                console.print(f"[red]No margin2 backtest: {escape(str(error))}.[/]")
+                raise typer.Exit(1)
+    elif model == "elo":
+        games = load_games(conn)
         result = backtest_elo(games, cfg.elo, first, last)
     else:
+        games = load_games(conn)
         team_box, arenas = load_team_box(conn), load_arenas(conn)
         player_box, reports = load_player_box(conn), load_injury_reports(conn)
         features = build_features(games, team_box, arenas, cfg.elo, None, player_box, reports, load_player_names(conn))
@@ -272,27 +331,66 @@ def backtest(
     console.print(f"Chart: {chart.relative_to(cfg.reports_dir.parent)}")
 
     # The no-peeking checks on real data: every forecast's data date is checked when the
-    # forecasts are made; here the future is also scrambled at two cutoffs.
+    # forecasts are made; here the future is also scrambled (margin2: deleted) at two cutoffs.
     dates = sorted(result.games["game_date"].unique())
     cutoffs = [dates[len(dates) // 3], dates[2 * len(dates) // 3]]
-    with console.status("Scrambling the future to check for peeking..."):
-        if model == "elo":
-            changed = sum(shuffle_the_future(games, cfg.elo, c, seed=i) for i, c in enumerate(cutoffs))
-        else:
-            changed = sum(shuffle_the_future_margin(games, team_box, arenas, cfg.elo, cfg.margin, c, seed=i,
-                                                    player_box=player_box, injury_reports=reports)
-                          for i, c in enumerate(cutoffs))
-    verdict = "pass" if changed == 0 else "FAIL"
+    if model == "margin2":
+        passed = _margin2_no_peeking(tables, cfg, cutoffs)
+    else:
+        with console.status("Scrambling the future to check for peeking..."):
+            if model == "elo":
+                changed = sum(shuffle_the_future(games, cfg.elo, c, seed=i) for i, c in enumerate(cutoffs))
+            else:
+                changed = sum(shuffle_the_future_margin(games, team_box, arenas, cfg.elo, cfg.margin, c, seed=i,
+                                                        player_box=player_box, injury_reports=reports)
+                              for i, c in enumerate(cutoffs))
+        passed = changed == 0
+    verdict = "pass" if passed else "FAIL"
     store.set_meta(conn, f"no_peeking_{model}", f"{verdict} {datetime.now(timezone.utc):%Y-%m-%d}")
-    color = "green" if changed == 0 else "red"
-    console.print(f"No-peeking check (future scrambled after {cutoffs[0]} and {cutoffs[1]}): "
-                  f"[{color}]{verdict}[/] ({changed} earlier forecasts changed)")
+    color = "green" if passed else "red"
+    if model == "margin2":
+        console.print(f"No-peeking check (every result from {cutoffs[0]} on deleted, then from {cutoffs[1]} on, and "
+                      f"margin2 rebuilt): [{color}]{verdict}[/]")
+    else:
+        console.print(f"No-peeking check (future scrambled after {cutoffs[0]} and {cutoffs[1]}): "
+                      f"[{color}]{verdict}[/] ({changed} earlier forecasts changed)")
 
     for warning in result.warnings:
         console.print(f"[yellow]Warning: {warning}[/]")
     log_experiment(cfg.reports_dir / "experiments.csv", result, note or ("final test" if final_test else ""))
     console.print("Logged to reports/experiments.csv")
-    raise typer.Exit(1 if changed else 0)
+    raise typer.Exit(0 if passed else 1)
+
+
+def _margin2_no_peeking(tables, cfg, cutoffs: list[str]) -> bool:
+    """margin2's no-peeking check at each cutoff: delete every result from the cutoff on,
+    rebuild every input, and compare (eval.backtest.truncation_check_margin2). A cutoff
+    passes when no earlier forecast changed and some later one did (the check has teeth);
+    an error there is a fail. Prints each cutoff; True only if both pass."""
+    from nbaforecast.eval.backtest import truncation_check_margin2, truncation_passed
+
+    lines, passed = [], True
+    with console.status("Checking margin2 for peeking: two rebuilds per cutoff (a few minutes on the full "
+                        "database)...") as status:
+        for i, cutoff in enumerate(cutoffs):
+            status.update(f"No-peeking check {i + 1}/{len(cutoffs)}: every result from {cutoff} on deleted, "
+                          f"margin2 rebuilt (a few minutes on the full database)...")
+            try:
+                c = truncation_check_margin2(tables.games, tables.team_box, tables.player_box, tables.injury_reports,
+                                             tables.arenas, tables.team_seasons, cfg.elo, cfg.margin2, cutoff,
+                                             tables.player_names)
+            except Exception as error:   # e.g. a ValueError: nothing to check there
+                passed = False
+                lines.append(f"  {cutoff}: [red]FAIL[/] ({escape(type(error).__name__ + ': ' + str(error))})")
+                continue
+            ok = truncation_passed(c)
+            passed &= ok
+            lines.append(f"  {cutoff}: {c['checked']:,} checked, {c['changed']:,} changed, changed columns: "
+                         f"{escape(', '.join(c['changed_columns'])) or 'none'}, later changed: {c['later_changed']:,} "
+                         f"of {c['later_games']:,} " + ("[green]pass[/]" if ok else "[red]FAIL[/]"))
+    for line in lines:
+        console.print(line)
+    return passed
 
 
 @app.command()
@@ -373,17 +471,22 @@ def tune():
 
 @app.command()
 def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: today, US Eastern)."),
-          model: str = typer.Option(None, help="margin or elo (default: main_model in config.yaml).")):
-    """Today's forecasts. Games that haven't tipped off are saved to the prediction log."""
+          model: str = typer.Option(None, help=f"{MODEL_CHOICES} (default: main_model in config.yaml).")):
+    """Today's forecasts. Games that haven't tipped off are saved to the prediction log (every model's)."""
     from nbaforecast import forecast
 
+    _check_model(model)
     cfg = load_config()
     conn = _connect()
-    with console.status("Running the models..."):
-        models = forecast.run_models(conn, cfg)
+    fresh, stale = forecast.data_is_fresh(conn, forecast.eastern_today())
+    # Locked as each model is ready (elo and margin before margin2 is built), when the data is fresh.
+    models, saved = forecast.run_and_lock(conn, cfg, lock=fresh, status=console.status)
     fc = models.get(model) if model else forecast.main_forecast(models, cfg)
     if fc is None:
-        console.print(f"[red]No forecasts from model {model!r}.[/]")
+        why = models.skipped.get(model) or (forecast.MARGIN2_OFF if model == forecast.CHALLENGER else
+                                            "none for this season")
+        console.print(f"[red]No forecasts from model {model!r}: {escape(why)}.[/]")
+        _print_saved(conn, saved, stale if not fresh else None)   # the other models are locked all the same
         raise typer.Exit(1)
     preds = fc.predictions
     target = day or forecast.eastern_today().isoformat()
@@ -393,20 +496,31 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
         games_today = forecast.slate(preds, target) if target else games_today
     if games_today.empty:
         console.print(f"No games on {day or 'the schedule'}.")
+        _print_saved(conn, saved, stale if not fresh else None)
+        _warn_skipped(models)
         raise typer.Exit(0)
 
     teams = forecast.team_lookup(conn)
     abbr = lambda tid: teams.get(tid, {}).get("abbr", "?")
     elo_prob = models["elo"].predictions.set_index("game_id")["home_prob"]
+    # The challenger's chance for the same pick, next to Elo's, when another model is shown:
+    # margin2 until a switch, margin after it (challenger_model).
+    rival = forecast.challenger_model(cfg)
+    other = models.get(rival) if fc.model != rival else None
+    other_prob = other.predictions.set_index("game_id")["home_prob"] if other is not None else None
+    same_pick = lambda p, home_fav: "—" if p != p else f"{(p if home_fav else 1 - p):.0%}"
     when = datetime.fromisoformat(target).strftime("%A, %b %-d")
     table = Table(title=f"{when} · {len(games_today)} games · {fc.model} model · results through {fc.last_result_date}")
-    for col in ["Tip (ET)", "Matchup", "Win prob", "Elo", "Spread", "Proj.", "Why", "Result"]:
+    cols = ["Tip (ET)", "Matchup", "Win prob", "Elo"] + ([rival] if other is not None else []) \
+        + ["Spread", "Proj.", "Why", "Result"]
+    for col in cols:
         table.add_column(col, justify="left" if col in ("Matchup", "Why") else "right", no_wrap=col != "Why")
     for g in games_today.itertuples():
         home_fav = g.home_prob >= 0.5
         pick, prob = (abbr(g.home_team_id), g.home_prob) if home_fav else (abbr(g.away_team_id), 1 - g.home_prob)
-        elo_p = elo_prob.get(g.game_id, float("nan"))
-        elo_cell = "—" if elo_p != elo_p else f"{(elo_p if home_fav else 1 - elo_p):.0%}"
+        cells = [same_pick(elo_prob.get(g.game_id, float("nan")), home_fav)]
+        if other is not None:
+            cells.append(same_pick(other_prob.get(g.game_id, float("nan")), home_fav))
         tip = "—"
         if isinstance(g.tip_utc, str):
             tip = datetime.fromisoformat(g.tip_utc.replace("Z", "+00:00")).astimezone(forecast.EASTERN).strftime("%-I:%M %p")
@@ -418,45 +532,70 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
         if g.status == "final":
             hit = (g.home_pts > g.away_pts) == home_fav
             result = f"{g.away_pts}–{g.home_pts} " + ("[green]hit[/]" if hit else "[red]miss[/]")
-        table.add_row(tip, f"{abbr(g.away_team_id)}{sep}{abbr(g.home_team_id)}{tag}", f"{pick} {prob:.0%}", elo_cell,
+        table.add_row(tip, f"{abbr(g.away_team_id)}{sep}{abbr(g.home_team_id)}{tag}", f"{pick} {prob:.0%}", *cells,
                       f"{pick} −{abs(g.home_margin):.1f}", proj, why, result)
     console.print(table)
+    columns = "The Elo column is Elo's chance for the same pick" + (
+        f", the {rival} column {rival}'s (the challenger, compared with the main model in the live log)"
+        if other is not None else "") + "."
+    if fc.model == forecast.CHALLENGER:
+        lists = ("Expected out: each listed player's expected missing value tonight, in points. It comes before "
+                 "margin2's correction for absences already in each team's results, so it need not match the "
+                 "injuries reason.")
+    else:
+        lists = "Missing players show the points they cost."
     console.print(f"Home court is worth {fc.home_court_points:.1f} points right now. Projected scores are away–home. "
-                  f"The Elo column is Elo's chance for the same pick. Missing players show the points they cost.")
+                  f"{columns} {lists}")
+    # margin2's numbers for a day after the next game day will move once the days before it are played.
+    if forecast.CHALLENGER in (fc.model, getattr(other, "model", None)):
+        note = forecast.provisional_note(target, models["elo"].predictions)
+        if note:
+            console.print(f"[yellow]{escape(note)}[/]")
     if "missing_home" in games_today:
-        now = forecast.utc_stamp(datetime.now(timezone.utc))
+        now = forecast.utc_stamp(forecast.utc_now())
+        word = "expected out" if fc.model == forecast.CHALLENGER else "out"
         for g in games_today.itertuples():
-            for side, tid in (("missing_away", g.away_team_id), ("missing_home", g.home_team_id)):
-                players = forecast.missing_in_points(getattr(g, side), fc.injury_points)
+            for side, tid in (("away", g.away_team_id), ("home", g.home_team_id)):
+                players = forecast.missing_players(fc, g, side)
                 if players:
-                    console.print(f"  [yellow]{abbr(tid)} out:[/] " + ", ".join(f"{n} −{v:.1f}" for n, v in players))
+                    console.print(f"  [yellow]{abbr(tid)} {word}:[/] " +
+                                  ", ".join(f"{escape(n)} {_cost(v)}" for n, v in players))
             upcoming = isinstance(g.tip_utc, str) and g.tip_utc > now
             if not getattr(g, "has_report", 1) and g.status != "final" and upcoming:
                 console.print(f"  [dim]{abbr(g.away_team_id)} @ {abbr(g.home_team_id)}: no injury report 30+ min before "
                               f"tip yet (run `nba injuries`)[/]")
+    _print_saved(conn, saved, stale if not fresh else None, fc.model, target)
+    _warn_skipped(models)
 
-    fresh, why = forecast.data_is_fresh(conn, forecast.eastern_today())
-    if not fresh:
-        console.print(f"[yellow]Not saved to the prediction log: {why}.[/]")
-    else:
-        saved = forecast.lock_all(conn, models)
+
+def _print_saved(conn, saved: dict[str, int], stale: str | None, model: str | None = None,
+                 target: str | None = None) -> None:
+    """What `nba today` saved to the prediction log (run_and_lock), or why nothing was."""
+    if stale is not None:
+        console.print(f"[yellow]Not saved to the prediction log: {stale}.[/]")
+        return
+    line = f"Prediction log: {sum(saved.values())} new forecast(s) saved (" + \
+        ", ".join(f"{n} {m}" for m, n in saved.items()) + ")"
+    if model is not None:
         locked = conn.execute("SELECT COUNT(*) FROM predictions WHERE game_date = ? AND model = ?",
-                              (target, fc.model)).fetchone()[0]
-        console.print(f"Prediction log: {sum(saved.values())} new forecast(s) saved; "
-                      f"{locked} {fc.model} forecasts locked for {target}.")
+                              (target, model)).fetchone()[0]
+        line += f"; {locked} {model} forecasts locked for {target}"
+    console.print(line + ".")
 
 
 @app.command()
 def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
-        model: str = typer.Option(None, help="margin or elo (default: main_model in config.yaml).")):
-    """How the forecasts saved before tip-off have done."""
+        model: str = typer.Option(None, help=f"{MODEL_CHOICES} (default: main_model in config.yaml).")):
+    """How the forecasts saved before tip-off have done (and the main model vs the challenger)."""
     from nbaforecast import forecast
 
+    _check_model(model)
     conn = _connect()
-    model = model or load_config().main_model
+    cfg = load_config()
+    model = model or cfg.main_model
     entries = forecast.prediction_log(conn, model)
     if entries.empty:
-        console.print("The prediction log is empty. `nba today` saves forecasts before tip-off.")
+        console.print(f"No {model} forecasts in the prediction log yet. `nba today` saves forecasts before tip-off.")
         raise typer.Exit(0)
     s = forecast.log_summary(entries)
     teams = forecast.team_lookup(conn)
@@ -476,6 +615,16 @@ def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
     console.print(table)
     if s["graded"]:
         console.print(f"Accuracy {s['accuracy']:.1%} · Brier {s['brier']:.3f} · spread error {s['spread_mae']:.1f} pts")
+    # The main model against the challenger, on the games both locked: the switch rule's numbers.
+    main, other = cfg.main_model, forecast.challenger_model(cfg)
+    has = lambda m: conn.execute("SELECT 1 FROM predictions WHERE model = ? LIMIT 1", (m,)).fetchone() is not None
+    if model in (main, other) and main != other and has(main) and has(other):
+        h2h = forecast.head_to_head(conn, main, other)
+        console.print(forecast.head_to_head_line(h2h) + forecast.head_to_head_extras(h2h))
+        rule = h2h["rule"]
+        about = (f" ({other} becomes main_model only by hand, decided on the first {rule['min_games']} shared graded "
+                 f"games: a lower Brier on them)") if rule["applies"] else ""
+        console.print(f"Switch rule{about}: {rule['verdict']}")
 
 
 @app.command()
@@ -510,7 +659,7 @@ def playoffs(sims: int = typer.Option(None, help="Simulated seasons (default fro
         console.print(table)
     console.print(f"From {played} games played. Each simulated season gives every team a random strength shift "
                   f"(spread {result.tau:g} points), because a rating measured now is uncertain. Range: 80% of "
-                  f"simulated seasons land between these win totals.")
+                  f"simulated seasons land between these win totals. The simulations use the margin model.")
 
 
 def _playoff_backtest(conn, cfg) -> None:
@@ -593,7 +742,8 @@ def cup(sims: int = typer.Option(None, help="Simulated Cups (default from config
         for c, (s1, s2, s3, s4) in field.items():
             lines.append(f"{c}: {abbr(s4)} @ {abbr(s1)}, {abbr(s3)} @ {abbr(s2)}")
         console.print("Quarterfinals (the better seed hosts): " + "; ".join(lines) + ". Final: Dec 11, Hinkle Fieldhouse.")
-    console.print("Group standings use the Cup's rules: an overtime game counts as 0 point differential.")
+    console.print("Group standings use the Cup's rules: an overtime game counts as 0 point differential. "
+                  "The simulations use the margin model.")
 
 
 def _cup_backtest(conn, cfg) -> None:

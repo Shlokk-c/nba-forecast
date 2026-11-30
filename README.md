@@ -17,7 +17,18 @@ Forecasts NBA regular-season games, playoff series and NBA Cup games, and shows 
 
 - **It beats Elo in every test season** and is well calibrated: games called at 70% went the favourite's way about 70% of the time, with an average gap of 1.2%.
 - **For scale:** Vegas closing lines usually reach about 68–70%. There's no free source of past lines to compare directly (see [Data and terms](#data-and-terms)).
-- **Earlier checks:** on the validation seasons (2019-20 to 2023-24) the model scored 64.7% and Brier 0.219, against Elo's 64.0% and 0.222. Those seasons had the 2020 bubble, empty arenas and more parity, which is why they score lower.
+
+**Validation seasons, and the challenger.** The validation seasons (2019-20 to 2023-24, 6,276 games) were used to choose between model versions. They had the 2020 bubble, empty arenas and more parity, which is why they score lower than the test seasons. margin2 is a challenger model built after the plan (see [What it does](#what-it-does)).
+
+| Validation seasons only | Picks right | Brier | Spread error |
+|---|---|---|---|
+| margin2 (the challenger) | 65.9% | 0.214 | 10.5 pts |
+| Margin model (the main model) | 64.7% | 0.219 | 10.7 pts |
+| Elo | 64.0% | 0.222 | 10.8 pts |
+| Always pick the home team | 55.4% | 0.247 | — |
+
+- **margin2 has never been backtested on 2024-25 or later,** so it has no final-test numbers. Its only test on unseen games is the live prediction log, which for margin2 starts in 2026-27. Don't set this table against the one above.
+- **It takes over only by earning it live.** The agreed rule: once margin and margin2 have both been locked on at least 500 of the same games, and those games are graded, margin2 replaces margin as the main model if its Brier on them is lower. Otherwise it stays the challenger until an end-of-season look. The switch is a one-line edit of `config.yaml`; nothing switches automatically.
 
 **Playoff and Cup simulators:**
 - **Playoffs:** from a December 1 snapshot, the eventual champion had been given **24%** on average (2005–2018) and **17.5%** (2019–2023). An even split among 30 teams would give 3.3%.
@@ -35,7 +46,13 @@ All results, including what was tested and dropped, are in [docs/RESULTS.md](doc
     - back-to-backs and rest
     - missing players from the official injury report, valued by PIE above replacement
   - Forecasts are saved before tip-off and never edited, so the live record is honest.
-- **Playoff odds.** 10,000 simulated seasons: the rest of the regular season, the play-in, then best-of-seven series in the 2-2-1-1-1 format. The output is each team's chance to make the playoffs, reach each round and win the title.
+- **A challenger, margin2.** A second game model, whose forecasts are locked next to the margin model's.
+  - It rates each team from its players and tonight's expected lineup, so a traded star counts for his new team as soon as he has played one game for it.
+  - It gives every player a learned chance of sitting tonight, Questionable ones included.
+  - It adds the schedule and the stakes: a road team in Denver, tired legs after an overtime game, a locked-in 2 seed resting starters in the last week.
+  - A second stage blends that forecast with Elo and three quicker ratings, and trusts the first forecast a little less in the first 30 games of a season.
+  - **Head to head:** `nba log` scores margin and margin2 on the games both locked before tip-off, in the same run. That record decides the switch.
+- **Playoff odds.** 10,000 simulated seasons: the rest of the regular season, the play-in, then best-of-seven series in the 2-2-1-1-1 format. The output is each team's chance to make the playoffs, reach each round and win the title. Playoff and Cup odds use the margin model, because margin2 has no spread of margins to simulate with.
 - **NBA Cup.** Group standings under the Cup's own tiebreakers (an overtime game counts as 0 point differential), the knockout field, and each team's chance through to the final at Hinkle Fieldhouse.
 
 | The Cup bracket and model health | On a phone |
@@ -57,13 +74,13 @@ uv run nba dashboard           # opens http://127.0.0.1:8000 (this Mac only)
 
 | Command | What it does |
 |---|---|
-| `nba update` | Downloads anything new, runs the data checks, fetches the newest injury report, and locks today's forecasts |
-| `nba today` | Today's games: pick, win chance (and Elo's), spread, projected score, reasons, who's out |
+| `nba update` | Downloads anything new, runs the data checks, fetches the newest injury report, and locks today's forecasts from every model |
+| `nba today` | Today's games: pick, win chance (and Elo's and margin2's), spread, projected score, reasons, who's out. `--model margin2` shows margin2's picks, reasons and expected-out lists |
 | `nba playoffs` | Odds to make the playoffs, reach each round and win the title (`--backtest` scores the simulator on past seasons) |
 | `nba cup` | NBA Cup group standings, the knockout field and each team's odds (`--backtest` replays the 2023–2025 Cups) |
 | `nba dashboard` | The dashboard in a browser tab |
-| `nba log` | How the forecasts locked before tip-off have done (`--model elo` for Elo's) |
-| `nba backtest` | Scores the margin model (or `--model elo`) against benchmarks, runs the no-peeking check, saves a calibration chart, logs the run |
+| `nba log` | How the forecasts locked before tip-off have done (`--model elo` or `--model margin2`). For margin and margin2 it adds their head-to-head on the games both locked, and where the switch rule stands |
+| `nba backtest` | Scores the margin model (or `--model elo`, `--model margin2`) against benchmarks, runs the no-peeking check, saves a calibration chart, logs the run. margin2 takes seasons up to 2023-24 only and refuses `--final-test` |
 | `nba inputs` | Adds the margin model's inputs one at a time and shows what each contributed, plus the injury report vs hindsight comparison |
 | `nba injuries` | Fetches the newest official injury report (`--backfill` for every report since 2019-20) |
 | `nba odds FILE.csv` | Imports Vegas lines you downloaded yourself, as a backtest benchmark |
@@ -72,13 +89,15 @@ uv run nba dashboard           # opens http://127.0.0.1:8000 (this Mac only)
 
 Run each one with `uv run`, for example `uv run nba today`.
 
+**Run times.** `nba update` and `nba today` take about 40 seconds and up to about 1.9 GB of memory, against about 10 seconds and 0.9 GB before margin2. Elo and margin are locked about 9 seconds in; margin2 is locked when its own build finishes, in the same run, and if it fails the other two are locked all the same. On the dashboard, margin2's numbers fill in about 30–50 seconds after new data, and nothing else waits for them. `nba backtest --model margin2` takes 3–4 minutes.
+
 ## How the forecasts stay honest
 
 - **No peeking.** A forecast only uses results from earlier dates.
   - Every input is built one date at a time, and each forecast records the last date it used.
   - The tests scramble future results and check that no earlier forecast moves, and a deliberately cheating model in the tests gets caught.
-  - The same check runs on real data with every `nba backtest`.
-- **Locked test seasons.** 2024-25 to 2026-27 were refused by `nba backtest` until the one-time `--final-test` at the end.
+  - A no-peeking check runs on real data with every `nba backtest`: the future is scrambled after two cutoffs (for margin2, every result from each cutoff on is deleted and margin2 rebuilt).
+- **Locked test seasons.** 2024-25 to 2026-27 were refused by `nba backtest` until the one-time `--final-test` at the end. margin2 is never backtested on them: its test is the live prediction log.
 - **Decisions made on the tuning seasons.** Every input and setting was kept only if it improved 2005–2018. Validation (2019–2023) was shown alongside and used to choose between model versions.
 - **Experiment log.** Every backtest and tuning run is appended to [`reports/experiments.csv`](reports/experiments.csv).
 - **Injuries without hindsight.** Forecasts use only the injury report published 30+ minutes before tip-off. Using who actually sat would have overstated the gain by about a quarter, and that was measured.
@@ -100,22 +119,23 @@ Run each one with `uv run`, for example `uv run nba today`.
 ```text
 src/nbaforecast/
 ├── data/        # downloading, storage, data checks, injury reports, Vegas import, arenas and conferences
-├── features/    # team strength, rest and travel, player availability, all built one date at a time
-├── models/      # elo.py, margin.py
+├── features/    # team strength, rest and travel, player availability, all built one date at a time;
+│                # margin2's: player_ratings.py, availability_v2.py, schedule_stakes.py, ensemble_components.py
+├── models/      # elo.py, margin.py, margin2.py (the challenger), stack.py (its ensemble stack)
 ├── sim/         # season.py (season, play-in, playoffs), cup.py (NBA Cup)
 ├── eval/        # backtests, metrics, calibration charts, input experiments, simulator backtests
 ├── dashboard/   # FastAPI server and one plain HTML/CSS/JS page
 ├── forecast.py  # today's forecasts, the prediction log, playoff and Cup odds
 └── cli.py       # the `nba` command
-docs/            # RESULTS.md and a plain-English walkthrough of each phase
+docs/            # RESULTS.md and a plain-English walkthrough of each phase, plus margin2's
 reports/         # experiment log, backtest tables, calibration charts
-tests/           # 120 tests: model math, no-peeking checks, tiebreakers, parsers, dashboard
+tests/           # model math, no-peeking checks, tiebreakers, parsers, dashboard, margin2
 ```
 
 ## Docs
 
 - **[docs/RESULTS.md](docs/RESULTS.md):** every result, and what was tried and dropped.
-- **[docs/walkthroughs/](docs/walkthroughs/):** what each phase built and found, in plain English.
+- **[docs/walkthroughs/](docs/walkthroughs/):** what each phase built and found, in plain English, and [how margin2 came about](docs/walkthroughs/phase-8-margin2.md).
 - **[PLAN.md](PLAN.md):** the plan this was built from.
 - **[BACKLOG.md](BACKLOG.md):** ideas for later.
 
@@ -132,4 +152,14 @@ tests/           # 120 tests: model math, no-peeking checks, tiebreakers, parser
 uv run pytest
 ```
 
-120 tests, about 10 seconds. They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network.
+338 tests, 50–55 seconds (measured at low priority on one thread). They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network. The 12 dashboard page tests run the page's JavaScript in [Node](https://nodejs.org/), and skip if it isn't installed.
+
+Three more tests are opt-in. They rebuild margin2 from the real database, through a read-only connection, and check that it matches the research forecasts and that the margin model's forecasts haven't moved. They take a minute or two, and they compare against the reference files in the git-ignored `research/` folder, so they skip without it:
+
+```bash
+NBA_ACCEPTANCE=1 uv run pytest tests/test_margin2_acceptance.py
+```
+
+## Dependencies
+
+`uv.lock` pins every package version. margin2's numbers depend on scikit-learn's version (the sit-chance models in its injury input), so don't upgrade packages while the head-to-head is running, and re-run the acceptance tests after any upgrade.

@@ -293,3 +293,9 @@ Every phase ends with something you can run, tests passing, and a plain-English 
 1. **Repo name:** `nba-forecast`. This folder can stay named "NBA Model" locally.
 2. **Odds API key:** skipped unless you want to sign up for one.
 3. **Your old NBA model:** if you point me to it, I'll confirm where its peeking bug is and measure how much it inflated the results. That's a real before-and-after for your obstacle story. It's optional and separate from this build.
+
+---
+
+## After the plan
+
+A challenger game model, margin2, was added after Phase 7. It is locked next to the margin model and replaces it only under the agreed switch rule, judged in the live prediction log. See `docs/walkthroughs/phase-8-margin2.md`.

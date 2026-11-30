@@ -33,7 +33,8 @@ import pandas as pd
 from nbaforecast.config import MarginSettings
 from nbaforecast.models.elo import check_no_peeking
 
-# Inputs come in groups; a group is added to or left out of the model as a whole.
+# Inputs come in groups; a group is added to or left out of the model as a whole. The
+# groups after "injuries" are margin2's (models/margin2.py, built by features/build.py).
 FEATURE_GROUPS: dict[str, list[str]] = {
     "home": ["home_court"],
     "strength": ["adj_diff"],
@@ -43,9 +44,21 @@ FEATURE_GROUPS: dict[str, list[str]] = {
     "travel": ["travel_diff", "tz_diff"],
     "elo": ["elo_diff"],
     "injuries": ["inj_diff"],
+    "player_strength": ["pr_diff"],
+    "injuries_v2": ["inj2_m", "inj2_bs", "inj2_br"],
+    "motivation": ["mc_rest", "mc_elim"],
+    "stakes": ["mc_dstakes"],
+    "altitude": ["alt_home", "alt_road"],
+    "fatigue": ["fat_ot4", "fat_g8"],
+    "playoff": ["po_home", "po_adj"],
 }
 GROUP_LABELS = {"home": "home", "strength": "strength", "four_factors": "four factors", "form": "form",
-                "rest": "rest", "travel": "travel", "elo": "elo", "injuries": "injuries"}
+                "rest": "rest", "travel": "travel", "elo": "elo", "injuries": "injuries",
+                "player_strength": "players", "injuries_v2": "injuries", "motivation": "motivation",
+                "stakes": "stakes", "altitude": "altitude", "fatigue": "fatigue", "playoff": "playoffs"}
+# Inputs whose weight is learned from a different column: who actually sat (hindsight,
+# known only after the game), while forecasts use what is known before tip-off.
+TRAIN_COLUMNS = {"inj_diff": "inj_train", "inj2_m": "inj2_m_hind"}
 FIRST_TRAIN_SEASON = 2005  # 2004-05 is the warm-up season: every team starts from scratch
 
 
@@ -103,12 +116,17 @@ def run_margin(features: pd.DataFrame, settings: MarginSettings, seasons: tuple[
     `features` comes from features.build.build_features (one row per game).
     """
     cols = feature_columns(settings.groups)
+    train_cols = [TRAIN_COLUMNS.get(c, c) for c in cols]
     # Injuries: the weight is learned from hindsight absences (the only kind before 2019);
     # forecasts use the injury report unless told otherwise. No report counts as nobody out.
     if "inj_hind_diff" in features:
         source = "inj_rep_diff" if settings.injury_source == "report" else "inj_hind_diff"
         features = features.assign(inj_diff=features[source].fillna(0.0),
                                    inj_train=features["inj_hind_diff"].fillna(0.0))
+    # A missing input counts as 0 (no information), as in the research model behind margin2.
+    missing = [c for c in dict.fromkeys(cols + train_cols) if features[c].isna().any()]
+    if missing:
+        features = features.assign(**{c: features[c].astype(float).fillna(0.0) for c in missing})
     finals = features[features["status"] == "final"]
     first = seasons[0] if seasons else FIRST_TRAIN_SEASON + 1
     last = seasons[1] if seasons else int(features["season"].max())
@@ -121,7 +139,6 @@ def run_margin(features: pd.DataFrame, settings: MarginSettings, seasons: tuple[
         train = finals[finals["season"].between(train_first, season - 1)]
         if len(train) < 500:
             continue
-        train_cols = ["inj_train" if c == "inj_diff" else c for c in cols]
         x = train[train_cols].to_numpy(float)
         y = (train["home_pts"] - train["away_pts"]).to_numpy(float)
         w = fit_ridge(x, y, settings.ridge)

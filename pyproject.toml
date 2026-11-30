@@ -13,6 +13,8 @@ dependencies = [
     "pdfplumber>=0.11.11",
     "pyyaml>=6.0.4",
     "rich>=15.0.0",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
     "typer>=0.29.3",
     "uvicorn>=0.55.0",
 ]

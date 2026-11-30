@@ -27,6 +27,14 @@ TEAM_GAME_EXCEPTIONS = {
 BUBBLE_START = date(2020, 7, 30)
 BUBBLE_END = date(2020, 10, 11)
 
+# Seasons suspended part-way, with the date. 2019-20's schedule until then ran to 2020-04-15;
+# the games table holds only the bubble schedule drawn up afterwards.
+SUSPENSIONS = {2019: date(2020, 3, 12)}
+
+# Eastern Conference teams by abbreviation, former names included; everyone else is in the West.
+EAST_TEAMS = {"ATL", "BKN", "BOS", "CHA", "CHI", "CLE", "DET", "IND", "MIA", "MIL", "NJN", "NYK", "ORL", "PHI",
+              "TOR", "WAS"}
+
 FIRST_CUP_SEASON = 2023  # the NBA Cup started in 2023-24
 CUP_GAMES_PER_SEASON = 67  # 60 group games + 7 knockout games (final included)
 FIRST_PLAYIN_SEASON = 2019  # 2019-20 bubble had the first play-in game

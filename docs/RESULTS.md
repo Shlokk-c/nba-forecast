@@ -77,6 +77,51 @@ The tables are in `reports/margin_inputs.csv`, `reports/playoff_weighting.csv` a
 
 A backtest built on hindsight would overstate the injury gain by about a quarter. Saved in `reports/injury_hindsight.csv`.
 
+## The challenger: margin2 (validation only)
+
+margin2 was built after the plan was finished, from a research round that used the tuning and validation seasons only (`research/2026-11-model-upgrade/`, kept out of git). The research never built, forecast or scored any season from 2024-25 on, and margin2 has never been backtested on them since, so it has no final-test numbers. Its only test on unseen games is the live prediction log, which for margin2 starts in 2026-27. Read it against margin's validation numbers, never against the final test above. How it works is in [the margin2 walkthrough](walkthroughs/phase-8-margin2.md).
+
+**Validation seasons, 2019-20 to 2023-24 (6,276 games).** margin2, Elo and always home are from `nba backtest --model margin2` on the real database; the margin model is from `nba backtest` on the same games:
+
+| Model | Picks right | Brier | Log loss | Spread error |
+|---|---|---|---|---|
+| **margin2** | **65.9%** | **0.214** | **0.616** | **10.5 pts** |
+| Margin model | 64.7% | 0.219 | 0.627 | 10.7 pts |
+| Elo | 64.0% | 0.222 | 0.634 | 10.8 pts |
+| Always home | 55.4% | 0.247 | 0.688 | — |
+
+| Season | Games | margin2 Brier | Margin model Brier | Elo Brier |
+|---|---|---|---|---|
+| 2019-20 | 1,143 | 0.214 | 0.217 | 0.220 |
+| 2020-21 | 1,171 | 0.221 | 0.225 | 0.227 |
+| 2021-22 | 1,323 | 0.214 | 0.218 | 0.221 |
+| 2022-23 | 1,320 | 0.220 | 0.226 | 0.229 |
+| 2023-24 | 1,319 | 0.201 | 0.210 | 0.213 |
+
+- **Better than margin in all five seasons,** by the most in 2023-24.
+- **The research's exact figures agree:** Brier 0.21887 → 0.21376, a change of −0.00511 (95% confidence interval −0.00685 to −0.00320).
+- **Calibration gap: 1.1%,** the same as margin's. See `reports/margin2_calibration_2019-2023.png`.
+- **By game type:** 66.0% in the regular season (5,829 games; margin 64.6%). In the playoffs (421 games) margin2 picked fewer winners than margin, 64.4% against 65.6%, with a slightly lower Brier (0.227 against 0.229). That's too few games to read much into. The totals also hold 25 play-in games and one Cup final.
+- **Tuning seasons, 2006-07 to 2018-19 (16,830 games, from the research):** Brier 0.20667 → 0.20340 (−0.00327), picks right 67.1% → 68.2%, better in 12 of 13 seasons. These are the seasons the ideas were chosen on, so they count for less than validation.
+- **No-peeking check on real data: pass at both cutoffs.** Every result from 2021-05-24 on was deleted and margin2 rebuilt: 19,069 earlier forecasts checked, 0 changed, and 75 of 75 later ones moved (the check can see a change). From 2023-01-10 on: 21,084 checked, 0 changed, 703 of 703 moved.
+- **Tried and dropped in the research:**
+  - **Season priors** (a preseason rating from who returned, left and arrived) was verified, but dropped. It was tried after player ratings, the stack and injuries v2, and improved the tuning Brier by only 0.000085, under the 0.0001 bar.
+  - **Five other ideas** never showed a validation gain that could be told apart from luck:
+    - gradient-boosted trees (a flexible machine-learning model)
+    - Kalman-style team ratings (ratings that also track how sure they are)
+    - new ways to turn a margin into a win chance
+    - retuning the strength rating (carry-over between seasons, team-specific home court)
+    - discounting teams' 3-point and free-throw luck
+
+**How the switch is decided.** The rule agreed on Nov 29, 2026: margin2 replaces margin as `main_model` once both models have been locked on at least 500 of the same games and those games are graded, provided margin2's Brier on those shared games is lower. Otherwise margin2 stays the challenger, and the comparison is looked at again at the end of the season. The code reads it this way:
+
+- **Decided once,** on the first 500 shared graded games in date order. Later games are shown for the end-of-season look but don't change the verdict.
+- **Recomputed each time.** Nothing is stored, so a verdict already shown can still shift if one of the first 500 games leaves the schedule, or an earlier shared game (a postponed one, say) is graded late. A game dated after the 500th never changes it, whenever it's graded.
+- **Same run only.** A game counts only if both forecasts were locked within 15 minutes of each other, so neither knew a newer injury report than the other.
+- **Still on the schedule.** A shared game that is no longer on the schedule (cancelled or renumbered) doesn't count.
+- **The verdict** appears in `nba log` and the dashboard's prediction log: "not yet: N of 500 shared games", "rule met on the first 500 shared games (through D) ...; consider setting main_model: margin2", or "rule not met ...; margin2 stays the challenger until the end-of-season review".
+- **Nothing switches automatically.** The switch is a manual edit of `main_model` in `config.yaml`.
+
 ## Season and playoff simulator (Dec 1 snapshots)
 
 | Tau (strength uncertainty, points) | Playoff-spot Brier, 2005–2018 | Playoff-spot Brier, 2019–2023 | Champion's odds, 2005–2018 | Champion's odds, 2019–2023 |
@@ -104,6 +149,7 @@ A backtest built on hindsight would overstate the injury gain by about a quarter
 3. **The Cup backtest replayed the 2024 and 2025 Cups,** about 130 games inside the test seasons, before the final test. Nothing changed because of it (tau stayed at 2), but those games weren't completely unseen.
 4. **The first exploratory Elo settings search wasn't logged.** `nba tune` reproduces it, and the full grid is in `reports/tuning/elo_grid.csv`.
 5. **Locked forecasts from Nov 28, 2026 were made by the Phase 3 model**, before injuries were added. They stay as saved, because locked forecasts are never edited.
+6. **margin2's validation seasons weren't a completely clean test.** In the research, tuning chose each idea's settings, but an idea was kept only if its gain also held up on validation ("TUNE decides, VALIDATE confirms"). The ideas that failed there were dropped, so margin2's validation numbers flatter it a little. That's one reason the switch is decided in the live log.
 
 ## What the scores mean
 

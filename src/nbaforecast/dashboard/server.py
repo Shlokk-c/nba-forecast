@@ -4,35 +4,49 @@ It only reads data/nba.sqlite and runs the same code as the `nba` commands; the 
 static/ fetches these endpoints and draws everything. It listens on 127.0.0.1 only, so
 nothing is reachable from outside this Mac.
 
-    /api/status    data freshness, games stored, no-peeking check, model settings
-    /api/tonight   today's games (or the next day with games) with forecasts and reasons
-    /api/health    validation backtest: scores, calibration, rolling Brier (main model vs Elo vs home)
-    /api/log       the prediction log and its record
-    /api/playoffs  each team's odds to make the playoffs, reach each round, and win the title
-    /api/cup       NBA Cup group standings, the knockout field, and each team's odds
+    /api/status      data freshness, games stored, no-peeking checks, the shown model's settings,
+                     and the challenger's state (read from the cache, never waiting for it)
+    /api/tonight     today's games (or the next day with games) with the main model's forecasts and reasons
+    /api/challenger  the challenger's forecasts for one day: margin2 (margin if main_model is margin2).
+                     margin2 is computed apart, about a minute the first time, so nothing else waits for it.
+                     margin2's forecasts of a day after the next game day are flagged provisional (both
+                     endpoints, whichever role margin2 has)
+    /api/health      validation backtest: scores, calibration, rolling Brier (model vs Elo vs home), the
+                     main model's by default; ?model=margin or ?model=margin2 for either (margin2's is
+                     computed apart too)
+    /api/log         the prediction log and its record, the challenger's record, and the head-to-head
+    /api/playoffs    each team's odds to make the playoffs, reach each round, and win the title (margin model)
+    /api/cup         NBA Cup group standings, the knockout field, and each team's odds (margin model)
+
+Everything slow is computed once per state of the input tables: the cache key is a
+fingerprint of games, box scores, injury reports, arenas, team seasons and downloads
+(features.build.inputs_fingerprint), so locking forecasts or saving a no-peeking verdict
+keeps the cached models. The lock state, the log and the status read the database on
+every request, so they are always live.
 """
 
 import threading
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from nbaforecast import forecast
 from nbaforecast.config import load_config
 from nbaforecast.data import store
-from nbaforecast.eval.backtest import backtest_margin
-from nbaforecast.features.build import build_from_db
+from nbaforecast.eval.backtest import backtest_margin, backtest_margin2, check_margin2_seasons_allowed
+from nbaforecast.features.build import build_from_db, inputs_fingerprint
 from nbaforecast.eval.calibration import MIN_GAMES_TO_PLOT
 from nbaforecast.eval.metrics import calibration_gap
 from nbaforecast.seasons import season_label
 
 STATIC = Path(__file__).with_name("static")
 ROLLING_GAMES = 500  # rolling Brier window: about five weeks of games
+ODDS_MODEL = "margin"  # playoff and Cup odds: margin2 has no margin spread to simulate with
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -43,46 +57,191 @@ async def lifespan(_app):
 app = FastAPI(title="nba-forecast dashboard", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
-_cache: dict[str, tuple[float, object]] = {}
-_locks: dict[str, threading.Lock] = {"features": threading.Lock(), "models": threading.Lock(),
-                                     "health": threading.Lock(), "playoffs": threading.Lock(), "cup": threading.Lock()}
+_cache: dict[str, tuple[object, object]] = {}   # name -> (key, value)
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+_building: set[str] = set()                    # entries being computed right now
+_stamp: dict[str, object] = {}                 # the database file's last seen state and its fingerprint
+_stamp_lock = threading.Lock()
 
 
 def _conn():
     return store.connect(load_config().database)
 
 
-def _cached(name: str, build):
-    """Recompute only when the database file changes (after `nba update`).
+def _lock(name: str) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(name, threading.Lock())
 
-    The page asks for several sections at once; the lock makes them share one
-    computation instead of each running the models.
+
+def _inputs_key() -> tuple[str, str]:
+    """(database path, fingerprint of the input tables).
+
+    The fingerprint is recomputed only when the database file has changed (a fraction of a
+    second). Writes that only touch the prediction log or the meta table change the file
+    but not the fingerprint, so the cached feature tables and models survive them.
     """
-    with _locks.setdefault(name, threading.Lock()):
-        stamp = load_config().database.stat().st_mtime
+    path = load_config().database
+    st = path.stat()
+    mark = (str(path), st.st_mtime_ns, st.st_size)
+    with _stamp_lock:
+        if _stamp.get("mark") != mark:
+            conn = _conn()
+            try:
+                _stamp["key"] = (str(path), inputs_fingerprint(conn))
+            finally:
+                conn.close()
+            _stamp["mark"] = mark
+        return _stamp["key"]
+
+
+def _cached(name: str, build, extra=None):
+    """Compute once per state of the input tables (and `extra`, e.g. the settings it uses).
+
+    The page asks for several sections at once; each entry's lock makes them share one
+    computation instead of each running the models. Entries have their own locks, so a slow
+    one (margin2) never holds up the others.
+    """
+    with _lock(name):
+        key = (_inputs_key(), extra)
         hit = _cache.get(name)
-        if hit and hit[0] == stamp:
+        if hit is not None and hit[0] == key:
             return hit[1]
-        value = build()
-        _cache[name] = (stamp, value)
+        _building.add(name)
+        try:
+            value = build()
+        finally:
+            _building.discard(name)
+        _cache[name] = (key, value)
         return value
 
 
+def _cache_hit(name: str, extra=None):
+    """The entry's value if it's computed for the current data, else None. Never computes it."""
+    hit = _cache.get(name)
+    return hit[1] if hit is not None and hit[0] == (_inputs_key(), extra) else None
+
+
 def _features():
+    """The plain feature table: everything elo and margin need."""
     return _cached("features", lambda: build_from_db(_conn(), load_config().elo))
 
 
 def _models():
-    return _cached("models", lambda: forecast.run_models(_conn(), load_config(), _features()))
+    """elo and margin. margin2 is computed apart (_margin2), so nothing here waits for it."""
+    return _cached("models", lambda: forecast.run_models(_conn(), load_config(), _features(), include_margin2=False))
+
+
+def _margin2_features():
+    """(the plain table plus margin2's inputs, None) or (None, why there is none). About 40
+    seconds on the full database, so it has its own entry; a failure is cached as well, so
+    it isn't retried on every request."""
+    cfg = load_config()
+
+    def build():
+        try:
+            return forecast.margin2_inputs(_conn(), cfg, _features()), None
+        except Exception as error:
+            return None, forecast.skip_reason(error)
+    return _cached("margin2_features", build, extra=cfg.margin2)
+
+
+def _margin2():
+    """(margin2's ModelForecast for the latest season, None) or (None, why it has none)."""
+    cfg = load_config()
+
+    def build():
+        features, why = _margin2_features()
+        if features is None:
+            return None, why
+        try:
+            return forecast.margin2_forecast(_conn(), cfg, features, _models()["elo"]), None
+        except Exception as error:
+            return None, forecast.skip_reason(error)
+    return _cached("margin2", build, extra=cfg.margin2)
+
+
+def _main_models(wait: bool = True) -> dict:
+    """elo and margin, plus margin2 when it is the main model: only then do the main
+    forecasts need it. With wait=False, margin2 only if it's computed already."""
+    cfg = load_config()
+    models = dict(_models())
+    if cfg.main_model == forecast.CHALLENGER and cfg.margin2.enabled:
+        fc, _ = _margin2() if wait else (_cache_hit("margin2", cfg.margin2) or (None, None))
+        if fc is not None:
+            models[forecast.CHALLENGER] = fc
+    return models
+
+
+def _model_state(cfg, name: str) -> str:
+    """A model's state: ready, computing, off, or 'failed: <reason>', from the cache alone
+    (never computes).
+
+    'computing' also covers "not computed for the current data yet": the page's next
+    /api/challenger (or, for a main model, /api/tonight) request computes it.
+    """
+    if name == forecast.CHALLENGER:
+        if not cfg.margin2.enabled:
+            return "off"
+        if {"margin2", "margin2_features"} & _building:
+            return "computing"
+        hit = _cache_hit("margin2", cfg.margin2)
+        if hit is None:
+            return "computing"
+        fc, why = hit
+        return "ready" if fc is not None else f"failed: {why}"
+    models = _cache_hit("models")
+    if models is None:
+        return "computing"
+    return "ready" if name in models else f"failed: no {name} forecasts for this season"
+
+
+def _challenger_state(cfg) -> str:
+    """The challenger's state (_model_state)."""
+    return _model_state(cfg, forecast.challenger_model(cfg))
 
 
 def _round(x, digits=4):
-    return None if pd.isna(x) else round(float(x), digits)
+    return None if x is None or pd.isna(x) else round(float(x), digits)
 
 
 def _int(x):
     """Scores are missing (None or NaN) until a game is final."""
     return None if pd.isna(x) else int(x)
+
+
+def _clean(value):
+    """Floats rounded (NaN as None), nested dicts and lists included, so it's JSON-ready."""
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean(v) for v in value]
+    if isinstance(value, float):
+        return _round(value, 6)
+    return value
+
+
+def _slate_date(predictions: pd.DataFrame, date: str | None):
+    """The day to show (today, or the next day with games when no date is asked) and its games."""
+    target = date or forecast.eastern_today().isoformat()
+    games = forecast.slate(predictions, target)
+    if games.empty and date is None:
+        target = forecast.next_slate_date(predictions, target)
+        games = forecast.slate(predictions, target) if target else games
+    return target, games
+
+
+def _out(fc, g, side: str) -> list[dict]:
+    """A team's listed missing players with this forecast's points for each (per game for margin2)."""
+    return [{"name": n, "points": _round(v, 1)} for n, v in forecast.missing_players(fc, g, side)]
+
+
+def _provisional(fc, target: str | None) -> str:
+    """forecast.provisional_note for margin2's forecasts of `target` ('' for any other model):
+    a day after the next game day, read from Elo's forecasts (every stored game)."""
+    if fc.model != forecast.CHALLENGER:
+        return ""
+    return forecast.provisional_note(target, _models()["elo"].predictions)
 
 
 @app.get("/")
@@ -97,10 +256,16 @@ def status():
     finals, scheduled = conn.execute(
         "SELECT SUM(status = 'final'), SUM(status = 'scheduled') FROM games").fetchone()
     last_game = conn.execute("SELECT MAX(game_date) FROM games WHERE status = 'final'").fetchone()[0]
-    models = _models()
-    fc = forecast.main_forecast(models, cfg)
+    models = _main_models(wait=False)
     fresh, why = forecast.data_is_fresh(conn, forecast.eastern_today())
-    peek = store.get_meta(conn, f"no_peeking_{fc.model}") or "not run yet"
+    # The model /api/tonight shows: the main one, or what it falls back to when the main one has
+    # no forecasts. margin2 as main_model, not computed yet, counts as shown: tonight waits for it.
+    main_state = _model_state(cfg, cfg.main_model)
+    shown = forecast.main_forecast(models, cfg).model
+    if cfg.main_model == forecast.CHALLENGER and main_state == "computing":
+        shown = forecast.CHALLENGER
+    settings = {"elo": cfg.elo, "margin": cfg.margin, forecast.CHALLENGER: cfg.margin2}.get(shown)
+    other = forecast.challenger_model(cfg)
     return {
         "last_update": store.get_meta(conn, "last_update_date"),
         "last_game": last_game,
@@ -108,10 +273,15 @@ def status():
         "games_scheduled": scheduled or 0,
         "fresh": fresh,
         "fresh_detail": why,
-        "no_peeking": peek,
-        "model": fc.model,
-        "settings": {"k": cfg.elo.k, "home_court_points": round(fc.home_court_points, 1),
-                     "groups": list(cfg.margin.groups)},
+        "no_peeking": store.get_meta(conn, f"no_peeking_{shown}") or "not run yet",
+        "model": shown,
+        "main_model": cfg.main_model,
+        "main_state": main_state,
+        "settings": {"k": cfg.elo.k, "home_court_points": round(models["elo"].home_court_points, 1),
+                     "groups": list(getattr(settings, "groups", ()))},
+        "challenger": {"model": other, "state": _challenger_state(cfg),
+                       "no_peeking": store.get_meta(conn, f"no_peeking_{other}") or "not run yet"},
+        "odds_model": ODDS_MODEL,
     }
 
 
@@ -119,14 +289,10 @@ def status():
 def tonight(date: str | None = None):
     cfg = load_config()
     conn = _conn()
-    models = _models()
+    models = _main_models()
     fc = forecast.main_forecast(models, cfg)
     elo_prob = models["elo"].predictions.set_index("game_id")["home_prob"]
-    target = date or forecast.eastern_today().isoformat()
-    games = forecast.slate(fc.predictions, target)
-    if games.empty and date is None:
-        target = forecast.next_slate_date(fc.predictions, target)
-        games = forecast.slate(fc.predictions, target) if target else games
+    target, games = _slate_date(fc.predictions, date)
     teams = forecast.team_lookup(conn)
     ids = list(games["game_id"])
     arenas = dict(conn.execute(f"SELECT game_id, arena_name FROM games WHERE game_id IN ({','.join('?' * len(ids))})", ids)) if ids else {}
@@ -153,23 +319,65 @@ def tonight(date: str | None = None):
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
             "status": g.status, "home_pts": _int(g.home_pts), "away_pts": _int(g.away_pts),
             "locked": g.game_id in locked,
-            "out_home": [{"name": n, "points": round(v, 1)} for n, v in forecast.missing_in_points(getattr(g, "missing_home", ""), fc.injury_points)],
-            "out_away": [{"name": n, "points": round(v, 1)} for n, v in forecast.missing_in_points(getattr(g, "missing_away", ""), fc.injury_points)],
-            "tip_passed": isinstance(g.tip_utc, str) and g.tip_utc <= forecast.utc_stamp(datetime.now(timezone.utc)),
+            "out_home": _out(fc, g, "home"),
+            "out_away": _out(fc, g, "away"),
+            "tip_passed": isinstance(g.tip_utc, str) and g.tip_utc <= forecast.utc_stamp(forecast.utc_now()),
             "has_report": bool(getattr(g, "has_report", 0) or 0),
         })
     dates = sorted(fc.predictions.loc[fc.predictions["season"] == fc.predictions["season"].max(), "game_date"].unique())
     earlier = [d for d in dates if d < (target or "")]
     later = [d for d in dates if d > (target or "")]
+    note = _provisional(fc, target)   # margin2 as the main model, after the switch
     return {"date": target, "model": fc.model, "data_through": fc.last_result_date, "games": out,
+            "out_label": "expected out" if fc.model == forecast.CHALLENGER else "out",
+            "provisional": bool(note), "provisional_note": note,
+            "challenger": forecast.challenger_model(cfg),
             "today": forecast.eastern_today().isoformat(),
             "prev_date": earlier[-1] if earlier else None, "next_date": later[0] if later else None}
 
 
-def _health():
+@app.get("/api/challenger")
+def challenger(date: str | None = None):
+    """The challenger's forecasts for `date` (default: as /api/tonight picks it), for the
+    game cards: its chance, margin, projected score, top reasons and listed missing players,
+    `notes` (games it left out for a missing input), and `provisional` with its one-line
+    `provisional_note` (margin2's forecasts of a day after the next game day). margin2 takes
+    about a minute the first time after new data; {available: false, reason} when it's off or
+    has no forecasts."""
     cfg = load_config()
-    first, last = cfg.splits.validate
-    result = backtest_margin(_features(), cfg.margin, first, last, cfg.elo)
+    name = forecast.challenger_model(cfg)
+    if name == forecast.CHALLENGER and not cfg.margin2.enabled:
+        fc, why = None, forecast.MARGIN2_OFF
+    elif name == forecast.CHALLENGER:
+        fc, why = _margin2()
+    else:
+        fc = _models().get(name)
+        why = None if fc is not None else f"no {name} forecasts for this season"
+    if fc is None:
+        return {"available": False, "model": name, "reason": why, "date": date, "games": [], "notes": []}
+    conn = _conn()
+    target, games = _slate_date(fc.predictions, date)
+    locked = {r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE game_date = ? AND model = ?",
+                                          (target, name))}
+    out = [{"game_id": g.game_id, "home_prob": round(g.home_prob, 4), "home_margin": round(g.home_margin, 1),
+            "proj_home": _round(g.proj_home, 0), "proj_away": _round(g.proj_away, 0),
+            "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
+            "out_home": _out(fc, g, "home"), "out_away": _out(fc, g, "away"), "locked": g.game_id in locked}
+           for g in games.itertuples()]
+    margin2 = name == forecast.CHALLENGER
+    note = _provisional(fc, target)
+    return {"available": True, "model": name, "reason": None, "date": target, "games": out,
+            "out_label": "expected out" if margin2 else "out",
+            "out_note": ("Points are each player's expected missing value tonight, before margin2's correction for "
+                         "absences already in each team's results, so they need not match the injuries reason."
+                         if margin2 else ""),
+            "provisional": bool(note), "provisional_note": note,
+            "notes": list(fc.notes)}
+
+
+def _health_payload(result, model: str) -> dict:
+    """A backtest result as the page draws it: scores, calibration, rolling Brier, by season."""
+    first, last = result.first, result.last
     g = result.games.sort_values(["game_date", "game_id"]).reset_index(drop=True)
     roll = lambda prob: ((g[prob] - g["home_won"]) ** 2).rolling(ROLLING_GAMES).mean()
     margin_r, elo_r, home_r = roll("home_prob"), roll("elo_prob"), roll("home_benchmark")
@@ -182,7 +390,7 @@ def _health():
                          "log_loss": _round(r.log_loss), "spread_mae": _round(r.spread_mae, 2)}
                for r in result.summary.itertuples()}
     return {
-        "model": "margin",
+        "model": model,
         "seasons": f"{season_label(first)} to {season_label(last)}",
         "summary": summary,
         "calibration_gap": _round(calibration_gap(result.calibration)),
@@ -196,21 +404,67 @@ def _health():
     }
 
 
+def _health():
+    cfg = load_config()
+    first, last = cfg.splits.validate
+    out = _health_payload(backtest_margin(_features(), cfg.margin, first, last, cfg.elo), "margin")
+    out["available"] = True
+    return out
+
+
+def _health_margin2():
+    """margin2's validation backtest (cfg.splits.validate, never a test season), or why there is none."""
+    cfg = load_config()
+    first, last = cfg.splits.validate
+    unavailable = lambda why: {"available": False, "model": forecast.CHALLENGER, "reason": why}
+    try:
+        check_margin2_seasons_allowed(last, cfg.splits, final_test=False)
+        features, why = _margin2_features()
+        if features is None:
+            return unavailable(why)
+        out = _health_payload(backtest_margin2(features, cfg.margin2, first, last, cfg.elo), forecast.CHALLENGER)
+    except Exception as error:   # e.g. no margin2 forecast in those seasons to score
+        return unavailable(f"the validation backtest failed: {forecast.skip_reason(error)}")
+    out["available"] = True
+    return out
+
+
 @app.get("/api/health")
-def health():
-    out = dict(_cached("health", _health))
-    final = load_config().reports_dir / "final_test.json"
-    if final.exists():
-        import json
-        out["final_test"] = json.loads(final.read_text())
+def health(model: str | None = None):
+    """A model's validation backtest: the main model's by default, or ?model=margin or
+    ?model=margin2 (margin2's is computed apart, about a minute the first time). Each answer
+    says the model, its role (main model or challenger) and, when available, a label; margin's
+    carries its one-time final test too (reports/final_test.json)."""
+    cfg = load_config()
+    main = cfg.main_model if cfg.main_model in ("margin", forecast.CHALLENGER) else "margin"
+    name = model or main
+    if name not in ("margin", forecast.CHALLENGER):
+        raise HTTPException(404, f"no health backtest for model {model!r} (margin or margin2)")
+    role = "main model" if name == main else "challenger"
+    if name == forecast.CHALLENGER and not cfg.margin2.enabled:
+        out = {"available": False, "model": name, "reason": forecast.MARGIN2_OFF}
+    elif name == forecast.CHALLENGER:
+        out = dict(_cached("health_margin2", _health_margin2, extra=cfg.margin2))
+    else:
+        out = dict(_cached("health", _health))
+        final = cfg.reports_dir / "final_test.json"
+        if final.exists():   # margin's one-time final test
+            import json
+            out["final_test"] = json.loads(final.read_text())
+    out["role"] = role
+    if out.get("available"):
+        first, last = cfg.splits.validate
+        out["label"] = f"{name} ({role}), validation {season_label(first)} to {season_label(last)}"
     return out
 
 
 def warm_up():
     """Start the slow work (inputs, models, simulations) as soon as the server starts,
-    so the first page load doesn't wait for all of it."""
+    so the first page load doesn't wait for all of it. margin2 comes last, after every
+    section that doesn't need it (whichever role it has)."""
     def run():
-        for step in (_features, _models, health, playoffs, cup):
+        for step in (_features, _models, lambda: health("margin"), playoffs, cup, _margin2,
+                     lambda: health(forecast.CHALLENGER)):
             try:
                 step()
             except Exception:  # a failure shows up when the page asks; don't crash the server
@@ -222,25 +476,35 @@ def warm_up():
 def log(limit: int = 50):
     conn = _conn()
     cfg = load_config()
-    entries = forecast.prediction_log(conn, cfg.main_model)
+    main, other = cfg.main_model, forecast.challenger_model(cfg)
+    entries = forecast.prediction_log(conn, main)
     elo_entries = forecast.prediction_log(conn, "elo")
+    other_entries = forecast.prediction_log(conn, other)
+    other_prob = dict(zip(other_entries["game_id"], other_entries["home_prob"]))
     teams = forecast.team_lookup(conn)
     abbr = lambda tid: teams.get(tid, {}).get("abbr", "?")
     rows = []
     for e in entries.head(limit).itertuples():
         home_fav = e.home_prob >= 0.5
+        theirs = other_prob.get(e.game_id)
         rows.append({
             "date": e.game_date, "away": abbr(e.away_team_id), "home": abbr(e.home_team_id),
             "pick": abbr(e.home_team_id) if home_fav else abbr(e.away_team_id),
             "prob": round(max(e.home_prob, 1 - e.home_prob), 4), "spread": round(abs(e.home_margin), 1),
+            # the challenger's locked chance for the same pick, when it locked this game too
+            "challenger_prob": None if theirs is None else round(theirs if home_fav else 1 - theirs, 4),
             "status": e.status, "home_pts": _int(e.home_pts), "away_pts": _int(e.away_pts),
             "hit": None if pd.isna(e.hit) else bool(e.hit), "locked_at": e.locked_at_utc,
         })
     empty = {"locked": 0, "graded": 0, "hits": 0, "misses": 0}
-    clean = lambda d: {k: _round(v) if isinstance(v, float) else v for k, v in d.items()}
     summary = forecast.log_summary(entries) if not entries.empty else empty
     elo_summary = forecast.log_summary(elo_entries) if not elo_entries.empty else empty
-    return {"model": cfg.main_model, "summary": clean(summary), "elo_summary": clean(elo_summary), "rows": rows}
+    other_summary = forecast.log_summary(other_entries) if not other_entries.empty else empty
+    h2h = forecast.head_to_head(conn, main, other)
+    return {"model": main, "summary": _clean(summary), "elo_summary": _clean(elo_summary),
+            "challenger": {"model": other, "summary": _clean(other_summary)},
+            "head_to_head": _clean({**h2h, "line": forecast.head_to_head_line(h2h)}),
+            "rows": rows}
 
 
 @app.get("/api/playoffs")
@@ -255,7 +519,8 @@ def playoffs():
                  "wins_high": int(r.wins_high), "playin": _round(r.playin), "make_playoffs": _round(r.make_playoffs),
                  "second_round": _round(r.second_round), "conf_finals": _round(r.conf_finals),
                  "finals": _round(r.finals), "title": _round(r.title)} for r in result.odds.itertuples()]
-        return {"sims": result.sims, "tau": result.tau, "games_played": len(snap.played), "teams": rows}
+        return {"sims": result.sims, "tau": result.tau, "games_played": len(snap.played), "teams": rows,
+                "model": ODDS_MODEL}
     return _cached("playoffs", build)
 
 
@@ -266,7 +531,7 @@ def cup():
         conn = _conn()
         out = forecast.cup_odds(conn, cfg, _features())
         if out is None:
-            return {"available": False}
+            return {"available": False, "model": ODDS_MODEL}
         result, table, field = out
         teams = forecast.team_lookup(conn)
         abbr = lambda t: teams.get(int(t), {}).get("abbr", "?")
@@ -285,5 +550,5 @@ def cup():
                   for g, rows in table.groupby("group")]
         contenders = [dict(side(r.team_id), conference=r.conference) for r in result.odds.itertuples() if r.quarters > 0]
         return {"available": True, "sims": result.sims, "bracket": bracket, "groups": groups,
-                "contenders": sorted(contenders, key=lambda c: -c["champion"])}
+                "contenders": sorted(contenders, key=lambda c: -c["champion"]), "model": ODDS_MODEL}
     return _cached("cup", build)

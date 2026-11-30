@@ -10,26 +10,53 @@ const signed = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(1);
 const fmtDate = (iso, opts) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', opts);
 const getJSON = url => fetch(url).then(r => { if (!r.ok) throw new Error(url + ' ' + r.status); return r.json(); });
 
+function peekBadge(verdict) {
+  if (verdict == null || verdict === 'not run yet') return '<span class="warn">run backtest</span>';
+  const ok = String(verdict).startsWith('pass');
+  return `<span class="${ok ? 'ok' : 'bad'}" title="${esc(verdict)}">${ok ? 'pass' : 'FAIL'}</span>`;
+}
+
+// A model's state from /api/status: ready, computing, off, or "failed: reason" (shown as "failed").
+const stateWord = state => (String(state ?? 'unknown').startsWith('failed') ? 'failed' : String(state ?? 'unknown'));
+// What the page assumes when the server sends no challenger block (one started before margin2 existed).
+const NO_CHALLENGER = {model: 'margin2', state: 'unknown', no_peeking: 'not run yet',
+                       note: 'this dashboard server predates margin2: restart `nba dashboard`'};
+let lastStatus = null;  // the latest /api/status, so the challenger's state can be updated when it answers
+
+function challengerBadge(ch) {
+  // ready, computing, off, or "failed: reason" (the reason shows on hover)
+  const word = stateWord(ch.state);
+  const cls = word === 'ready' ? 'ok' : word === 'failed' ? 'bad' : 'warn';
+  return `<span class="${cls}" title="${esc(ch.note ?? ch.state)}">${esc(word)}</span>`;
+}
+
 function renderSidebar(status) {
+  lastStatus = status;
   const fresh = status.fresh ? '<span class="ok">● synced</span>' : '<span class="warn">● stale</span>';
-  const peekOk = status.no_peeking.startsWith('pass');
-  const peek = status.no_peeking === 'not run yet'
-    ? '<span class="warn">run backtest</span>'
-    : `<span class="${peekOk ? 'ok' : 'bad'}">${peekOk ? 'pass' : 'FAIL'}</span>`;
+  const ch = status.challenger ? {...status.challenger} : {...NO_CHALLENGER};
+  const main = status.main_model ?? status.model;
   $('sys').innerHTML = `
     <div><span>data</span>${fresh}</div>
     <div><span>last update</span><span>${esc(status.last_update ?? 'never')}</span></div>
     <div><span>last result</span><span>${esc(status.last_game ?? '—')}</span></div>
-    <div><span>games stored</span><span>${status.games_final.toLocaleString()}</span></div>
-    <div><span>no-peeking</span>${peek}</div>`;
+    <div><span>games stored</span><span>${(status.games_final ?? 0).toLocaleString()}</span></div>
+    <div><span>no-peeking</span>${peekBadge(status.no_peeking)}</div>
+    <div><span>${esc(ch.model)} (challenger)</span>${challengerBadge(ch)}</div>
+    <div><span>${esc(ch.model)} no-peeking</span>${peekBadge(ch.no_peeking)}</div>`;
+  // When the main model has no forecasts (margin2 failed after the switch), the page shows what it falls back to.
+  const mainChip = main !== status.model
+    ? `<span class="chip" title="${esc(status.main_state ?? '')}">main_model ${esc(main)} · ${esc(stateWord(status.main_state))}</span>` : '';
   $('chips').innerHTML = `
     <span class="chip live">Model online</span>
-    <span class="chip">${esc(status.model)} model</span>
-    <span class="chip">home court +${status.settings.home_court_points} pts</span>`;
+    <span class="chip">${esc(status.model)} model</span>${mainChip}
+    <span class="chip" title="${esc(ch.note ?? ch.state)}">challenger ${esc(ch.model)} · ${esc(stateWord(ch.state))}</span>
+    <span class="chip">home court +${esc(status.settings?.home_court_points ?? '—')} pts</span>`;
+  $('brand-model').textContent = `forecast · ${status.model}`;
+  document.querySelectorAll('.odds-model').forEach(e => { e.textContent = status.odds_model ?? 'margin'; });
 }
 
 function renderKpis(health, log) {
-  const main = health.summary[health.model], elo = health.summary.elo, s = log.summary, es = log.elo_summary;
+  const main = health.summary?.[health.model] ?? {}, elo = health.summary?.elo ?? {}, s = log.summary, es = log.elo_summary;
   const record = s.graded
     ? `<span class="up">${pct(s.accuracy, 1)}</span> · Elo ${es.graded ? pct(es.accuracy, 1) : '—'} · ${s.locked} saved`
     : `${s.locked} saved · grading starts after tip-off`;
@@ -47,11 +74,16 @@ function gameTag(g, favProb) {
   return {regular: 'REG', playoffs: 'PLAYOFFS', playin: 'PLAY-IN', cup_final: 'CUP FINAL'}[g.game_type] ?? '';
 }
 
-function teamRow(team, prob, isFav, isHome, eloProb) {
+function teamRow(team, prob, isFav, isHome, eloProb, gameId, side, challenger) {
   const b2b = team.b2b ? ' · <span class="b2b">B2B</span>' : '';
+  // The challenger's chance fills in once /api/challenger answers ('…' until then). Both chances
+  // never wrap inside (style.css), so "· margin2 58%" stays on one line next to Elo's.
+  const ch = challenger ? `<span class="chp" data-game="${esc(gameId)}" data-side="${side}"> · ${esc(challenger)} …</span>` : '';
+  const elo = eloProb != null ? ` · <span class="elop">Elo says ${Math.round(eloProb * 100)}%</span>` : '';
+  const facts = `Elo ${team.elo}${isHome ? ' · home' : ''}${b2b}${elo}${ch}`;
   return `<div class="row${isFav ? ' fav' : ''}">
     <div class="team"><div class="abbr">${esc(team.abbr)}</div>
-      <div><div class="tn">${esc(team.name)}</div><div class="tr">Elo ${team.elo}${isHome ? ' · home' : ''}${b2b}${eloProb != null ? ' · Elo says ' + Math.round(eloProb * 100) + '%' : ''}</div></div></div>
+      <div><div class="tn">${esc(team.name)}</div><div class="tr">${facts}</div></div></div>
     <div class="pct">${Math.round(prob * 100)}%</div></div>`;
 }
 
@@ -61,6 +93,9 @@ function renderTonight(t) {
   const n = t.games.length;
   const locked = t.games.filter(g => g.locked).length;
   shownDate = t.date;
+  shownGames = Object.fromEntries(t.games.map(g => [g.game_id, g]));
+  const outWord = t.out_label || 'out';
+  const ch = t.challenger;
   $('title').textContent = t.date === t.today ? "Tonight's slate" : (t.date && t.date < t.today ? 'Past slate' : 'Upcoming slate');
   $('day-prev').disabled = !t.prev_date;
   $('day-next').disabled = !t.next_date;
@@ -70,6 +105,9 @@ function renderTonight(t) {
   $('subtitle').textContent = t.date
     ? `${fmtDate(t.date, {weekday: 'long', month: 'short', day: 'numeric'})} · ${n} games · results through ${t.data_through ? fmtDate(t.data_through, {month: 'short', day: 'numeric'}) : '—'} · ${locked} locked`
     : 'No games scheduled';
+  // margin2 as the main model (after a switch): its forecasts of a day after the next game day are provisional.
+  const slateNote = $('slate-note');
+  if (slateNote) slateNote.textContent = t.provisional && n ? t.provisional_note : '';
   if (!n) { $('games').innerHTML = '<div class="empty">No games on the schedule. Run `nba update` to fetch the latest.</div>'; return; }
 
   $('games').innerHTML = t.games.map(g => {
@@ -87,25 +125,82 @@ function renderTonight(t) {
     const proj = g.proj_home == null ? '—' : `${g.proj_away}–${g.proj_home}`;
     return `<div class="game">
       <div class="gtop"><span>${esc(g.tip_et ?? '')}${at ? ' · ' + esc(at) : ''}</span><span>${gameTag(g, favProb)}</span></div>
-      ${teamRow(g.away, 1 - g.home_prob, !homeFav, false, g.elo_home_prob == null ? null : 1 - g.elo_home_prob)}
-      ${teamRow(g.home, g.home_prob, homeFav, !g.neutral, g.elo_home_prob)}
+      ${teamRow(g.away, 1 - g.home_prob, !homeFav, false, g.elo_home_prob == null ? null : 1 - g.elo_home_prob, g.game_id, 'away', ch)}
+      ${teamRow(g.home, g.home_prob, homeFav, !g.neutral, g.elo_home_prob, g.game_id, 'home', ch)}
       <div class="bar"><i class="${homeFav ? 'a' : 'h'}" style="width:${(1 - g.home_prob) * 100}%"></i><i class="${homeFav ? 'h' : 'a'}" style="width:${g.home_prob * 100}%"></i></div>
       <div class="meta"><span>Spread <b>${esc(fav.abbr)} ${minus(g.home_margin)}</b></span><span>Proj <b>${proj}</b></span></div>
       <div class="why">${reasons}</div>
-      ${injuryLine(g)}
+      ${injuryLine(g, g.out_away, g.out_home, outWord, true)}
+      ${ch ? `<details class="chal" data-game="${esc(g.game_id)}"><summary>${esc(ch)}'s view <span class="chs">…</span></summary><div class="chb"></div></details>` : ''}
       ${foot ? `<div class="meta" style="border:0;padding-top:8px">${foot}</div>` : ''}
     </div>`;
   }).join('');
 }
 
-function injuryLine(g) {
-  // Each missing regular with the points the model says he's worth.
-  const list = players => players.map(p => `${esc(p.name)} −${p.points.toFixed(1)}`).join(', ');
+const cost = p => (p >= 0 ? '−' : '+') + Math.abs(p).toFixed(1);  // what a missing player costs his team
+
+function injuryLine(g, outAway, outHome, word, noteMissingReport) {
+  // Each listed missing player with the points this model says he's worth.
+  const list = players => players.map(p => `${esc(p.name)} ${cost(p.points)}`).join(', ');
   const parts = [];
-  if (g.out_away.length) parts.push(`${esc(g.away.abbr)} out: ${list(g.out_away)}`);
-  if (g.out_home.length) parts.push(`${esc(g.home.abbr)} out: ${list(g.out_home)}`);
-  if (!parts.length && !g.has_report && g.status !== 'final' && !g.tip_passed) parts.push('no injury report yet');
+  if (outAway.length) parts.push(`${esc(g.away.abbr)} ${esc(word)}: ${list(outAway)}`);
+  if (outHome.length) parts.push(`${esc(g.home.abbr)} ${esc(word)}: ${list(outHome)}`);
+  if (noteMissingReport && !parts.length && !g.has_report && g.status !== 'final' && !g.tip_passed) parts.push('no injury report yet');
   return parts.map(p => `<div class="inj">⚠ ${p}</div>`).join('');
+}
+
+let shownGames = {};  // game_id -> the main model's game, for the challenger's detail
+
+function fillChallenger(c) {
+  // The challenger's chance next to Elo's on each card, and its reasons and listed players in the detail.
+  const byId = Object.fromEntries((c.games || []).map(g => [g.game_id, g]));
+  const notes = (c.notes || []).map(n => `<div class="note">${esc(n)}</div>`).join('');
+  document.querySelectorAll('.chp').forEach(span => {
+    const g = byId[span.dataset.game];
+    if (!c.available) { span.textContent = ''; return; }
+    if (!g) { span.textContent = ` · ${c.model} —`; return; }
+    const p = span.dataset.side === 'home' ? g.home_prob : 1 - g.home_prob;
+    span.textContent = ` · ${c.model} ${Math.round(p * 100)}%`;
+  });
+  document.querySelectorAll('details.chal').forEach(d => {
+    const g = byId[d.dataset.game], main = shownGames[d.dataset.game];
+    if (!c.available) {
+      if (c.reason && !c.reason.startsWith('turned off')) {
+        d.querySelector('.chs').textContent = 'unavailable';
+        d.querySelector('.chb').innerHTML = `<div class="note">${esc(c.reason)}</div>`;
+      } else d.remove();
+      return;
+    }
+    if (!g || !main) { d.querySelector('.chs').textContent = '—'; d.querySelector('.chb').innerHTML = notes; return; }
+    const fav = g.home_prob >= 0.5 ? main.home : main.away;
+    const best = Math.round(Math.max(g.home_prob, 1 - g.home_prob) * 100);
+    d.querySelector('.chs').textContent = `${fav.abbr} ${best}% · ${minus(g.home_margin)}`
+      + (g.locked ? ' · locked' : '') + (c.provisional ? ' · provisional' : '');
+    const reasons = g.reasons.map(r => `<span class="${r.points >= 0 ? 'p' : 'n'}">${signed(r.points)} ${esc(r.label)}</span>`).join('');
+    const proj = g.proj_home == null ? '—' : `${g.proj_away}–${g.proj_home}`;
+    const lists = injuryLine(main, g.out_away, g.out_home, c.out_label || 'out', false);
+    // margin2's forecasts of a day after the next game day move as the days before it are played.
+    const provisional = c.provisional ? `<div class="note">${esc(c.provisional_note)}</div>` : '';
+    const outNote = lists && c.out_note ? `<div class="note">${esc(c.out_note)}</div>` : '';
+    d.querySelector('.chb').innerHTML = `<div class="meta"><span>Spread <b>${esc(fav.abbr)} ${minus(g.home_margin)}</b></span><span>Proj <b>${proj}</b></span></div>
+      <div class="why">${reasons}</div>${lists}${outNote}${provisional}`;
+  });
+  // The sidebar and chip read the state from /api/status, which may predate this answer.
+  const known = lastStatus?.challenger;
+  if (known && c.model === known.model) {
+    const state = c.available ? 'ready' : (c.reason ?? '').startsWith('turned off') ? 'off' : `failed: ${c.reason ?? 'unknown'}`;
+    renderSidebar({...lastStatus, challenger: {...known, state}});
+  }
+}
+
+async function loadChallenger(date) {
+  // After tonight's cards are drawn: the challenger can take a minute the first time.
+  try {
+    const c = await getJSON('/api/challenger' + (date ? '?date=' + date : ''));
+    if (date === shownDate) fillChallenger(c);
+  } catch (err) {
+    if (date === shownDate) fillChallenger({available: false, model: lastStatus?.challenger?.model, reason: err.message, games: []});
+  }
 }
 
 // --- charts (plain SVG, same style as the mockup) ---
@@ -161,20 +256,61 @@ function renderBrier(points, windowSize) {
 }
 
 function renderHealth(h) {
+  if (h.available === false) {  // the main model's validation backtest couldn't be run (margin2 after the switch)
+    $('health-seasons').textContent = `validation · ${h.model} model`;
+    $('cal').innerHTML = ''; $('brier').innerHTML = '';
+    $('scores').innerHTML = `<div class="note">${esc(h.model)} (main model) validation: unavailable · ${esc(h.reason ?? '')}</div>`;
+    return;
+  }
   $('health-seasons').textContent = `validation · ${h.seasons} · ${h.summary[h.model].games.toLocaleString()} games`;
   renderCalibration(h.calibration);
   renderBrier(h.rolling, h.rolling_window);
   const m = h.summary[h.model], e = h.summary.elo, home = h.summary.always_home;
-  const ft = h.final_test;
+  const ft = h.final_test;  // the main model's one-time final test only
+  document.querySelectorAll('.health-model').forEach(x => { x.textContent = `${h.model} model`; });
   $('scores').innerHTML = `
-    <div class="best">Margin model · validation<b>${pct(m.accuracy, 1)}</b>Brier ${num(m.brier)} · log loss ${num(m.log_loss)}</div>
+    <div class="best">${esc(h.model)} model · validation<b>${pct(m.accuracy, 1)}</b>Brier ${num(m.brier)} · log loss ${num(m.log_loss)}</div>
     <div>Elo · validation<b>${pct(e.accuracy, 1)}</b>Brier ${num(e.brier)} · always home ${pct(home.accuracy, 1)}</div>
     ${ft ? `<div class="final" title="${esc(ft.note)}">Final test · ${esc(ft.seasons.split(' (')[0])}<b>${pct(ft.margin.accuracy, 1)}</b>Brier ${num(ft.margin.brier)} · Elo ${num(ft.elo.brier)} · ${ft.games.toLocaleString()} games, run once</div>`
           : `<div>Always home<b>${pct(home.accuracy, 1)}</b>Brier ${num(home.brier)} · coin flip 0.250</div>`}`;
 }
 
+function renderChallengerHealth(h, name) {
+  // The challenger's validation backtest (margin2's is computed apart, about a minute the first time).
+  const box = $('scores-challenger');
+  if (h.model !== name) {  // a server started before margin2 existed answers with the main model's
+    box.innerHTML = `<div class="note">${esc(name)} (challenger) validation: ${esc(NO_CHALLENGER.note)}</div>`;
+    return;
+  }
+  if (!h.available) {
+    box.innerHTML = h.reason && h.reason.startsWith('turned off') ? '' : `<div class="note">${esc(name)} (challenger) validation: unavailable · ${esc(h.reason ?? '')}</div>`;
+    return;
+  }
+  const m = h.summary[h.model], e = h.summary.elo;
+  box.innerHTML = `<div class="challenger">${esc(h.label ?? name + ' (challenger)')} · ${m.games.toLocaleString()} games<b>${pct(m.accuracy, 1)}</b>Brier ${num(m.brier)} · log loss ${num(m.log_loss)} · spread error ${num(m.spread_mae, 1)} · calibration gap ${pct(h.calibration_gap, 1)} · Elo on the same games ${num(e.brier)}</div>`;
+}
+
+async function loadChallengerHealth() {
+  const name = lastStatus?.challenger?.model ?? 'margin2';
+  try { renderChallengerHealth(await getJSON('/api/health?model=' + encodeURIComponent(name)), name); }
+  catch (err) { $('scores-challenger').innerHTML = `<div class="note">${esc(name)} (challenger) validation: could not load · ${esc(err.message)}</div>`; }
+}
+
 function renderLog(log) {
-  const rows = log.rows;
+  const rows = log.rows || [];
+  const other = log.challenger?.model ?? 'margin2';
+  $('log-ch').textContent = other;
+  const h = log.head_to_head;
+  // The switch rule: margin2 replaces margin only by hand, decided on the first 500 shared graded games.
+  if (h && h.rule) {
+    const extras = [h.pending ? `${h.pending} more pending` : '', h.apart ? `${h.apart} locked in different runs (left out)` : '',
+                    h.gone ? `${h.gone} no longer scheduled` : ''].filter(Boolean).map(x => ' · ' + esc(x)).join('');
+    const one = h.only_a || h.only_b ? ` · locked by one only: ${h.only_a} ${esc(h.model_a)}, ${h.only_b} ${esc(h.model_b)}` : '';
+    const about = h.rule.applies === false ? ''
+      : ` (decided on the first ${h.rule.min_games} shared graded games: a lower Brier; main_model is changed by hand)`;
+    $('h2h').innerHTML = `<div>${esc(h.line)}${extras}${one}</div>
+      <div class="${h.rule.met ? 'ok' : ''}">Switch rule${esc(about)}: ${esc(h.rule.verdict)}</div>`;
+  } else $('h2h').innerHTML = '';
   if (!rows.length) {
     $('logrows').innerHTML = '';
     $('lognote').textContent = 'Empty so far. `nba today` and `nba update` save forecasts before tip-off.';
@@ -184,10 +320,11 @@ function renderLog(log) {
     const final = r.status === 'final' ? `${esc(r.away)} ${r.away_pts}–${r.home_pts} ${esc(r.home)}` : '—';
     const res = r.hit == null ? '<span style="color:var(--faint)">pending</span>' : (r.hit ? '<span class="res-w">✓ hit</span>' : '<span class="res-l">✗ miss</span>');
     return `<tr><td>${fmtDate(r.date, {month: 'short', day: 'numeric'})}</td><td class="t">${esc(r.away)} @ ${esc(r.home)}</td>
-      <td>${esc(r.pick)}</td><td>${pct(r.prob)}</td><td>${minus(r.spread)}</td><td>${final}</td><td>${res}</td></tr>`;
+      <td>${esc(r.pick)}</td><td>${pct(r.prob)}</td><td>${pct(r.challenger_prob)}</td><td>${minus(r.spread)}</td><td>${final}</td><td>${res}</td></tr>`;
   }).join('');
-  const s = log.summary;
-  $('lognote').textContent = `${s.locked} saved · ${s.graded} graded` + (s.graded ? ` · accuracy ${pct(s.accuracy, 1)} · Brier ${num(s.brier)}` : '');
+  const s = log.summary, cs = log.challenger?.summary;
+  $('lognote').textContent = `${log.model}: ${s.locked} saved · ${s.graded} graded` + (s.graded ? ` · accuracy ${pct(s.accuracy, 1)} · Brier ${num(s.brier)}` : '')
+    + (cs ? ` · ${other}: ${cs.locked} saved · ${cs.graded} graded` + (cs.graded ? ` · accuracy ${pct(cs.accuracy, 1)} · Brier ${num(cs.brier)}` : '') : '');
 }
 
 function renderPlayoffs(po) {
@@ -204,7 +341,7 @@ function renderPlayoffs(po) {
       <td>${heat(t.make_playoffs)}</td><td>${heat(t.second_round)}</td><td>${heat(t.conf_finals)}</td>
       <td>${heat(t.finals)}</td><td>${heat(t.title)}</td></tr>`).join('');
   }
-  $('po-note').textContent = `${po.sims.toLocaleString()} simulated seasons · from ${po.games_played} games played`;
+  $('po-note').textContent = `${po.model ?? 'margin'} model · ${po.sims.toLocaleString()} simulated seasons · from ${po.games_played} games played`;
 }
 
 function renderCup(cup) {
@@ -235,26 +372,34 @@ function renderCup(cup) {
 
 async function loadTonight(date) {
   try {
-    renderTonight(await getJSON('/api/tonight' + (date ? '?date=' + date : '')));
+    const t = await getJSON('/api/tonight' + (date ? '?date=' + date : ''));
+    renderTonight(t);
+    loadChallenger(t.date);
   } catch (err) {
     $('subtitle').textContent = 'Could not load that day: ' + err.message;
   }
 }
 
 async function load() {
-  // Each section draws on its own, so one failing endpoint doesn't blank the page.
+  // Each section draws on its own, so one failing endpoint, or one section that can't be
+  // drawn, doesn't blank the others. The challenger is fetched after tonight's cards are
+  // drawn and never holds them up.
   const tonightUrl = '/api/tonight' + (shownDate ? '?date=' + shownDate : '');
   const [status, tonight, health, log, po, cup] = await Promise.allSettled(
     ['/api/status', tonightUrl, '/api/health', '/api/log', '/api/playoffs', '/api/cup'].map(getJSON));
-  const failed = [status, tonight, health, log, po, cup].filter(r => r.status === 'rejected');
-  if (cup.status === 'fulfilled') renderCup(cup.value);
-  if (po.status === 'fulfilled') renderPlayoffs(po.value);
-  if (status.status === 'fulfilled') renderSidebar(status.value);
-  if (tonight.status === 'fulfilled') renderTonight(tonight.value);
-  if (health.status === 'fulfilled') renderHealth(health.value);
-  if (log.status === 'fulfilled') renderLog(log.value);
-  if (health.status === 'fulfilled' && log.status === 'fulfilled') renderKpis(health.value, log.value);
-  if (failed.length) $('subtitle').textContent = 'Some data failed to load: ' + failed.map(r => r.reason.message).join(', ');
+  const failed = [status, tonight, health, log, po, cup].filter(r => r.status === 'rejected').map(r => r.reason.message);
+  const draw = (section, render) => {
+    try { render(); } catch (err) { console.error(err); failed.push(`${section}: ${err.message}`); }
+  };
+  if (cup.status === 'fulfilled') draw('cup', () => renderCup(cup.value));
+  if (po.status === 'fulfilled') draw('playoffs', () => renderPlayoffs(po.value));
+  if (status.status === 'fulfilled') draw('status', () => renderSidebar(status.value));
+  if (tonight.status === 'fulfilled') draw('tonight', () => { renderTonight(tonight.value); loadChallenger(tonight.value.date); });
+  if (health.status === 'fulfilled') draw('health', () => renderHealth(health.value));
+  if (log.status === 'fulfilled') draw('log', () => renderLog(log.value));
+  if (health.status === 'fulfilled' && log.status === 'fulfilled') draw('kpis', () => renderKpis(health.value, log.value));
+  if (failed.length) $('subtitle').textContent = 'Some data failed to load: ' + failed.join(', ');
+  loadChallengerHealth();
 }
 
 const links = [...document.querySelectorAll('nav a[href]')];

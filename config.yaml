@@ -29,12 +29,47 @@ margin:
   pace_sigma: false              # scale the spread by expected pace (tested: no gain)
   injury_source: report          # forecasts use the official report (hindsight is for comparison only)
 
+# margin2, the challenger (research/2026-11-model-upgrade). The margin model rebuilt with
+# player ratings, injuries v2, schedule and stakes inputs, then an ensemble stack on top.
+# It runs and is logged next to margin, and main_model switches only if it earns it in the
+# live log (the agreed rule sits next to main_model, further down). Every number below is the
+# research value; any key left out keeps its default.
+margin2:
+  enabled: true
+  groups: [home, player_strength, form, rest, elo, injuries_v2, motivation, stakes, altitude, fatigue, playoff]
+  train_seasons: 6               # the first level refits each season on this many earlier seasons
+  ridge: 50                      # shrinkage on the first-level weights
+  player_ratings:
+    half_life_days: 730          # a game two years old counts half
+    ridge: 16                    # pull of each player rating toward the prior, in 48-minute games
+    prior: -1                    # rating of a player with no games, points per 48 minutes
+    report_lead_minutes: 30      # the injury report rule below; the two must match
+  injuries:
+    report_lead_minutes: 30      # use the latest report published at least this long before tip-off (30 or more)
+    replacement_pie48: 0.07      # PIE per 48 minutes of a replacement-level fill-in
+  schedule:
+    stakes_window_days: 30       # stakes only in the last 30 days of the regular season
+    stakes_sims: 2000            # rest-of-season simulations per date
+    stakes_seed: 2024            # one random stream runs through every season, so keep it fixed
+  components:
+    fast_k: 0.07                 # the fast margin rating takes in 7% of each miss (a memory of ~14 games)
+  stack:
+    early_games: 30              # until game 30 the stack leans less on season-long ratings
+    train_seasons: 6             # fit on this many earlier seasons of first-level forecasts
+    # The pull toward the first level (100 / 0.21 = 476 games) stays in the code: it must be exact.
+
 # Season and playoff simulator (Phase 5).
 simulator:
   sims: 10000                    # simulated seasons per forecast
   tau: 2.0                       # uncertainty in each team's strength, in points (picked by backtest)
 
 # Which model `nba today`, the dashboard and the prediction log lead with.
+# The agreed switch rule (approved 2026-11-29): "margin2 replaces margin as main_model once
+# both models have been locked on at least 500 of the same games and those games are graded,
+# provided margin2's Brier score on those shared games is lower. Otherwise margin2 stays the
+# challenger, and the comparison is looked at again at the end of the season."
+# It is decided on the first 500 shared graded games by date; `nba log` shows where it stands.
+# The switch is this one line, edited by hand: nothing switches automatically.
 main_model: margin
 
 # Date-based splits. The test seasons stay locked until the very end (PLAN.md section 5).
