@@ -1,6 +1,10 @@
+from datetime import date
+
 from conftest import BOS, LAL, MIN, NYK, df, game_rows, schedule_row, team_row
 
-from nbaforecast.data.transform import build_games, normalize_team_log, resolve_home_teams, team_seasons
+from nbaforecast.data.transform import (
+    build_games, games_not_over, normalize_team_log, resolve_home_teams, team_seasons,
+)
 
 
 def test_home_and_away_come_from_the_matchup_text():
@@ -110,6 +114,23 @@ def test_scheduled_games_added_and_empty_knockout_slots_skipped():
     assert games.loc["0022600002", "season"] == 2026
     assert "0022600003" not in games.index
     assert len(games) == 2
+
+
+def test_games_not_over_by_the_schedule_or_by_a_log_row_with_no_result():
+    sched = df([schedule_row("0022600314", LAL, MIN, status=2, date="2026-11-30"),   # in progress
+                schedule_row(22600318, BOS, NYK, status=1, date="2026-11-30"),      # not started (a number, in case a feed sends one)
+                schedule_row("0022600312", MIN, BOS, status=3, date="2026-11-30"),   # over
+                schedule_row("0022600319", NYK, LAL, status=3, date="2026-11-30"),   # over, but logged before the buzzer
+                schedule_row("0022600200", NYK, LAL, status=1, date="2026-11-20")])  # old: a status that never updated
+    log = df(game_rows("0022600312", MIN, BOS, 101, 99, game_date="2026-11-30")
+             + [dict(r, WL=None) for r in game_rows("0022600319", NYK, LAL, 98, 97, game_date="2026-11-30")]
+             + [dict(r, WL=None, MIN=0) for r in game_rows("0022600320", LAL, BOS, 0, 0, game_date="2026-11-30")])  # cancelled
+    not_over = {"0022600314", "0022600318", "0022600319"}
+    assert games_not_over(sched, log, date(2026, 11, 30)) == not_over
+    assert games_not_over(sched, log, date(2026, 12, 1)) == not_over, "a game can still be on after midnight Eastern"
+    assert games_not_over(sched, log, date(2026, 12, 3)) == set(), "older games are left to the logs"
+    assert games_not_over(None, None, date(2026, 11, 30)) == set()
+    assert games_not_over(sched.drop(columns="gameStatus"), log.drop(columns="WL"), date(2026, 11, 30)) == set()
 
 
 def test_team_seasons_follow_a_franchise_by_id():

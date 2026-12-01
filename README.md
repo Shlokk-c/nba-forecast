@@ -91,6 +91,8 @@ Run each one with `uv run`, for example `uv run nba today`.
 
 **Run times.** `nba update` and `nba today` take about 40 seconds and up to about 1.9 GB of memory, against about 10 seconds and 0.9 GB before margin2. Elo and margin are locked about 9 seconds in; margin2 is locked when its own build finishes, in the same run, and if it fails the other two are locked all the same. On the dashboard, margin2's numbers fill in about 30–50 seconds after new data, and nothing else waits for them. `nba backtest --model margin2` takes 3–4 minutes.
 
+**When to run it.** Once a day, about an hour before the first game. Each game's forecast is saved once, by the first run before it starts, so that run should have the day's injury report; a run after midnight Eastern can save the day's forecasts before those reports are out. Running it while games are on is safe: a game still being played stays scheduled until it's over. If last night's late game is still on after midnight, a run saves nothing until it ends.
+
 ## How the forecasts stay honest
 
 - **No peeking.** A forecast only uses results from earlier dates.
@@ -152,7 +154,7 @@ tests/           # model math, no-peeking checks, tiebreakers, parsers, dashboar
 uv run pytest
 ```
 
-338 tests, 50–55 seconds (measured at low priority on one thread). They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network. The 12 dashboard page tests run the page's JavaScript in [Node](https://nodejs.org/), and skip if it isn't installed.
+342 tests, 50–55 seconds (measured at low priority on one thread). They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network. The 12 dashboard page tests run the page's JavaScript in [Node](https://nodejs.org/), and skip if it isn't installed.
 
 Three more tests are opt-in. They rebuild margin2 from the real database, through a read-only connection, and check that it matches the research forecasts and that the margin model's forecasts haven't moved. They take a minute or two, and they compare against the reference files in the git-ignored `research/` folder, so they skip without it:
 

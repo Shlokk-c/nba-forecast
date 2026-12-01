@@ -46,7 +46,7 @@ The first season to download (2004-05), the wait between requests (1.5 s), the p
 - `arenas`: home locations, used later for travel.
 - `fetch_log`: what was downloaded when.
 
-Each update rebuilds a season from its source data and swaps it in as a whole, in one transaction. So `nba update` can run any number of times without creating duplicates, a scheduled game becomes final once it's played, and a game that vanishes from the source (cancelled or postponed) vanishes here too. If anything fails mid-update, the old rows stay untouched.
+Each update rebuilds a season from its source data and swaps it in as a whole, in one transaction. So `nba update` can run any number of times without creating duplicates, a scheduled game becomes final once it's played, and a game that vanishes from the source (cancelled or postponed) vanishes here too. If anything fails mid-update, the old rows stay untouched. A game that's still being played is already in the NBA's game logs, with its score so far. So a recent game counts as finished only when the schedule says it's over and the log gives it a winner; until then it stays scheduled. Only games from the last two days are checked this way, so a status that never updates can't hold a finished game back for longer than that.
 
 ### 5. `data/arenas.csv`: where each team played
 Latitude, longitude and time zone for every team in every season since 2004. It includes the moves:
@@ -108,6 +108,8 @@ They use tiny hand-made seasons and a fake stats.nba.com, so they run in about a
 | City names "New Jersey" and "Newark" didn't match the arena table | That's how the NBA names the Nets' pre-Brooklyn home cities | Arena table now uses the NBA's names |
 
 The last three surfaced through a check added along the way, `unlisted_venue`: it warns about any city that isn't in `arenas.csv`, so new cases get looked at instead of guessed.
+
+**Found later (Nov 30, 2026):** an `nba update` run during the evening's games stored the four games then in progress as final, at their scores so far, such as Celtics 63, Mavericks 49 at halftime. The NBA's game logs list a game from tip-off on. The `player_minutes` check had flagged most of them as a warning, because mid-game the players' minutes didn't add up to the team's. Now a recent game counts as finished only when the schedule says it's over and the log gives it a winner. Checking both also covers a game that ends in the seconds between the two downloads. Tests replay both cases, and rebuilt from the saved downloads with the fix, every finished season comes out identical.
 
 **Known issues in the NBA's own data, kept as warnings (not fixable on our side):**
 - **About 125 team-games in 2005-06 and 2006-07 have incomplete player minutes.** For example, a game where Toronto's players add up to 69 minutes instead of 240. Player points still add up, so scoring is fine. When Phase 4 builds the injury adjustment from minutes, those games get skipped or flagged.

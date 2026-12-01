@@ -17,6 +17,8 @@ class FakeNBA:
 
     def __call__(self, kind, label, season_type, timeout):
         self.calls.append((kind, label, season_type))
+        if season_type == "IST" and kind == "team_log":   # the Cup log, when a test gives one
+            return df(self.seasons.get(label, {}).get("ist_team_log", []))
         if season_type != "Regular Season" and kind != "schedule":
             return pd.DataFrame()
         return df(self.seasons.get(label, {}).get(kind, []))
@@ -95,6 +97,55 @@ def test_game_removed_from_source_is_removed_from_database(tmp_path, conn):
     fake.seasons["2024-25"] = tiny_season()  # the scheduled game was postponed and dropped
     run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2024, 10, 24))
     assert conn.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 2
+
+
+def test_game_in_progress_stays_scheduled_until_it_is_over(tmp_path, conn):
+    # The logs list a game from tip-off on, with its score so far and no result; the schedule
+    # says it's on (2). It's a Cup game too, so it's in the Cup log as well.
+    on_now = schedule_row("0022400003", LAL, BOS, status=2, date="2024-10-24")
+    live = [dict(r, WL=None) for r in game_rows("0022400003", LAL, BOS, 49, 63, game_date="2024-10-24", minutes=120)]
+    season = tiny_season(extra_schedule=[on_now])
+    season["team_log"] += live
+    season["ist_team_log"] = live
+    season["player_log"] += players_for("0022400003", LAL, 49, minutes=120) + players_for("0022400003", BOS, 63, minutes=120)
+    fake = FakeNBA({"2024-25": season})
+    run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2024, 10, 24))
+    game = lambda: conn.execute("SELECT status, home_pts, away_pts, cup_stage FROM games WHERE game_id = '0022400003'").fetchone()
+    rows = lambda table: conn.execute(f"SELECT COUNT(*) FROM {table} WHERE game_id = '0022400003'").fetchone()[0]
+    assert game() == ("scheduled", None, None, None), "as before tip-off (this schedule row doesn't mark it a Cup game)"
+    assert rows("team_box") == rows("player_box") == 0
+    assert conn.execute("SELECT COUNT(*) FROM games WHERE status = 'final'").fetchone()[0] == 2
+
+    # Once it's over (status 3, a winner in the log), the next update stores the final score and box score.
+    done = game_rows("0022400003", LAL, BOS, 101, 99, game_date="2024-10-24")
+    season = tiny_season(extra_schedule=[{**on_now, "gameStatus": 3}])
+    season["team_log"] += done
+    season["ist_team_log"] = done
+    season["player_log"] += players_for("0022400003", LAL, 101) + players_for("0022400003", BOS, 99)
+    fake.seasons["2024-25"] = season
+    run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2024, 10, 25))
+    assert game() == ("final", 101, 99, "cup")
+    assert (rows("team_box"), rows("player_box")) == (2, 10)
+
+
+def test_game_that_ends_between_the_downloads_waits_for_the_next_update(tmp_path, conn):
+    # The logs were downloaded 4 seconds before the buzzer (98-97, no result yet); the
+    # schedule, downloaded seconds later, already says it's over (3).
+    season = tiny_season(extra_schedule=[schedule_row("0022400003", LAL, BOS, status=3, date="2024-10-24")])
+    season["team_log"] += [dict(r, WL=None) for r in game_rows("0022400003", LAL, BOS, 98, 97, game_date="2024-10-24", minutes=239.9)]
+    season["player_log"] += players_for("0022400003", LAL, 98, minutes=239.9) + players_for("0022400003", BOS, 97, minutes=239.9)
+    run_update(conn, make_fetcher(tmp_path, FakeNBA({"2024-25": season})), first_season=2024, today=date(2024, 10, 24))
+    # Kept as scheduled, not dropped, so the freshness check still waits for its result.
+    assert conn.execute("SELECT status, home_pts FROM games WHERE game_id = '0022400003'").fetchone() == ("scheduled", None)
+    assert conn.execute("SELECT COUNT(*) FROM team_box WHERE game_id = '0022400003'").fetchone()[0] == 0
+
+
+def test_an_old_games_stale_schedule_status_is_ignored(tmp_path, conn):
+    # A schedule status that never updates can hold a finished game back for two days at most.
+    season = tiny_season()
+    season["schedule"][0]["gameStatus"] = 1
+    run_update(conn, make_fetcher(tmp_path, FakeNBA({"2024-25": season})), first_season=2024, today=date(2025, 1, 5))
+    assert conn.execute("SELECT COUNT(*) FROM games WHERE status = 'final'").fetchone()[0] == 2
 
 
 def test_postseason_requests_skipped_before_april_of_current_season():

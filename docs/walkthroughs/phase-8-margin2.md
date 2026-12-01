@@ -10,7 +10,7 @@ uv run nba today --model margin2      # margin2's own picks, reasons and expecte
 uv run nba log                        # margin vs margin2 on the games both locked, and the switch rule
 uv run nba backtest --model margin2   # validation seasons by default (any season up to 2023-24), no-peeking check, 3-4 minutes
 uv run nba dashboard                  # every game card gets a "margin2's view" fold-out
-uv run pytest                         # 338 tests, under a minute, no network needed
+uv run pytest                         # 342 tests, under a minute, no network needed
 ```
 
 ## Why it exists

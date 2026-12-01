@@ -23,7 +23,12 @@ def team_row(game_id, team, opp, home, pts, game_date="2024-10-22", season_id="2
 
 
 def game_rows(game_id, home, away, home_pts, away_pts, **kw):
-    return [team_row(game_id, home, away, True, home_pts, **kw), team_row(game_id, away, home, False, away_pts, **kw)]
+    """Both team rows of a game. A finished game has a winner (WL); for a game still being
+    played, set WL back to None."""
+    rows = [team_row(game_id, home, away, True, home_pts, **kw), team_row(game_id, away, home, False, away_pts, **kw)]
+    if home_pts != away_pts:
+        rows[0]["WL"], rows[1]["WL"] = ("W", "L") if home_pts > away_pts else ("L", "W")
+    return rows
 
 
 def player_row(game_id, player_id, team, pts, minutes, season_id="22024"):

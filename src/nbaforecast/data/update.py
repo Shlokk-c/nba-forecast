@@ -7,6 +7,9 @@ What a run does:
 - The season in progress is always re-downloaded. That's only 5 to 9 requests, because
   each request returns the whole season so far. It's simpler and safer than tracking
   individual days.
+- A game still being played is in the logs with its score so far. It stays scheduled, with
+  no score or box score, until the schedule says it's over and the log gives it a winner
+  (transform.games_not_over).
 """
 
 from collections.abc import Callable
@@ -19,7 +22,7 @@ from nbaforecast.data import store
 from nbaforecast.data.fetch import Fetcher
 from nbaforecast.data.transform import (
     ARENAS_CSV, TEAM_BOX_COLUMNS, build_games, normalize_player_log, normalize_team_log,
-    resolve_home_teams, team_seasons,
+    games_not_over, resolve_home_teams, team_seasons,
 )
 from nbaforecast.seasons import FIRST_CUP_SEASON, FIRST_PLAYIN_SEASON, current_season, season_label
 
@@ -72,10 +75,17 @@ def update_season(conn, fetcher: Fetcher, season: int, today: date, refresh: boo
         else:
             player_frames.append(df)
 
-    team_log = resolve_home_teams(normalize_team_log(pd.concat(team_frames, ignore_index=True)), schedule)
+    raw_team_log = pd.concat(team_frames, ignore_index=True)
+    team_log = resolve_home_teams(normalize_team_log(raw_team_log), schedule)
     players = normalize_player_log(pd.concat(player_frames, ignore_index=True))
     cup_ids = set(normalize_team_log(pd.concat(cup_frames, ignore_index=True))["game_id"]) if cup_frames else set()
-    games = build_games(team_log, schedule, cup_ids)
+    # Games not over yet: leave them exactly as they were before tip-off.
+    held = games_not_over(schedule, raw_team_log, today)
+    if held:
+        team_log = team_log[~team_log["game_id"].isin(held)].reset_index(drop=True)
+        players = players[~players["game_id"].isin(held)].reset_index(drop=True)
+        cup_ids -= held
+    games = build_games(team_log, schedule, cup_ids, held=held)
 
     store.replace_season(conn, season, {
         "games": games,

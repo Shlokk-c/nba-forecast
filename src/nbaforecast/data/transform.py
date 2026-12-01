@@ -9,7 +9,7 @@ Example: the team log has two rows for every game, one per team:
 build_games() joins them into one row: home LAL 110, away MIN 103.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from functools import cache
 from pathlib import Path
 
@@ -131,9 +131,47 @@ def _prepare_schedule(schedule: pd.DataFrame | None) -> pd.DataFrame:
     return s.drop_duplicates(subset=["game_id"])
 
 
+# Only games dated within this many days of an update are checked by games_not_over.
+LIVE_WINDOW_DAYS = 2
+
+
+def games_not_over(schedule: pd.DataFrame | None, team_log: pd.DataFrame | None, today: date,
+                   window_days: int = LIVE_WINDOW_DAYS) -> set[str]:
+    """Recent games that aren't over yet, by either of two signs:
+    - the schedule says not started (status 1) or in progress (2);
+    - the game log has a row for it with minutes played but no result (WL empty).
+
+    The game logs list a game from tip-off on, with its score so far. Without this, an
+    update during tonight's games would store them as final at that score (on Nov 30, 2026:
+    Celtics 63, Mavericks 49, at halftime). The two signs come from downloads a few seconds
+    apart, so a game that ends in between is still caught by the earlier one. `team_log` is
+    the raw log, before normalize_team_log drops WL.
+
+    Only games dated within `window_days` of `today` count: a game can still be on after
+    midnight Eastern, and a sign that never updates can't hold a finished game back for
+    longer than that.
+    """
+    cutoff = pd.Timestamp(today - timedelta(days=window_days))
+    not_over = set()
+    if schedule is not None and not schedule.empty and {"gameId", "gameDateEst", "gameStatus"} <= set(schedule.columns):
+        recent = pd.to_datetime(schedule["gameDateEst"].astype(str).str[:10], errors="coerce") >= cutoff
+        on = pd.to_numeric(schedule["gameStatus"], errors="coerce").isin([1, 2])
+        not_over |= set(schedule.loc[recent & on, "gameId"].astype(str).str.zfill(10))
+    if team_log is not None and not team_log.empty and {"GAME_ID", "GAME_DATE", "WL", "MIN"} <= set(team_log.columns):
+        recent = pd.to_datetime(team_log["GAME_DATE"].astype(str).str[:10], errors="coerce") >= cutoff
+        wl = team_log["WL"]
+        no_result = (wl.isna() | (wl.astype(str).str.strip() == "")) & (pd.to_numeric(team_log["MIN"], errors="coerce") > 0)
+        not_over |= set(team_log.loc[recent & no_result, "GAME_ID"].astype(str).str.zfill(10))
+    return not_over
+
+
 def build_games(team_log: pd.DataFrame, schedule: pd.DataFrame | None, cup_game_ids: set[str],
-                neutral_cities: frozenset[str] | None = None) -> pd.DataFrame:
-    """One row per finished game, plus one per scheduled game that hasn't been played yet."""
+                neutral_cities: frozenset[str] | None = None, held: frozenset[str] | set[str] = frozenset()) -> pd.DataFrame:
+    """One row per finished game, plus one per scheduled game that hasn't been played yet.
+
+    `held` (from games_not_over, already removed from team_log) are stored as scheduled
+    games even when the schedule already says they're over, so they never just disappear.
+    """
     neutral_cities = neutral_venue_cities() if neutral_cities is None else neutral_cities
     sched = _prepare_schedule(schedule)
 
@@ -159,7 +197,7 @@ def build_games(team_log: pd.DataFrame, schedule: pd.DataFrame | None, cup_game_
     finals["overtime_periods"] = ((finals["minutes"].astype(float) - 240) / 25).round().clip(lower=0).astype(int)
     finals = finals.drop(columns="minutes")
 
-    upcoming = _scheduled_games(schedule, set(finals["game_id"]))
+    upcoming = _scheduled_games(schedule, set(finals["game_id"]), held)
     games = pd.concat([finals, upcoming], ignore_index=True) if not upcoming.empty else finals
     games = games.merge(sched, on="game_id", how="left")
 
@@ -169,14 +207,15 @@ def build_games(team_log: pd.DataFrame, schedule: pd.DataFrame | None, cup_game_
     return games[GAME_COLUMNS].sort_values(["game_date", "game_id"]).reset_index(drop=True)
 
 
-def _scheduled_games(schedule: pd.DataFrame | None, finished_ids: set[str]) -> pd.DataFrame:
-    """Games on the schedule that haven't finished. Knockout slots with no teams yet are skipped."""
+def _scheduled_games(schedule: pd.DataFrame | None, finished_ids: set[str], held=frozenset()) -> pd.DataFrame:
+    """Games on the schedule that haven't finished, plus `held` ones whatever their status.
+    Knockout slots with no teams yet are skipped."""
     if schedule is None or schedule.empty:
         return pd.DataFrame()
     s = schedule.copy()
     s["game_id"] = s["gameId"].astype(str).str.zfill(10)
     s = s[s["game_id"].str[:3].isin(GAME_TYPES) & ~s["game_id"].isin(finished_ids)]
-    s = s[(s["gameStatus"] != 3) & (s["homeTeam_teamId"] > 0) & (s["awayTeam_teamId"] > 0)]
+    s = s[((s["gameStatus"] != 3) | s["game_id"].isin(held)) & (s["homeTeam_teamId"] > 0) & (s["awayTeam_teamId"] > 0)]
     if s.empty:
         return pd.DataFrame()
     start_year = s["game_id"].str[3:5].astype(int) + 2000  # "00224..." -> 2024
