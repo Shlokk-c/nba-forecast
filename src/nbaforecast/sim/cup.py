@@ -60,8 +60,12 @@ class GroupGame:
     away_points: float
 
 
-def standings(games: list[GroupGame], prev_record: dict[int, float], tiebreak: dict[int, float]) -> pd.DataFrame:
-    """Group standings and each team's place in its group, with the Cup tiebreakers."""
+def standings(games: list[GroupGame], prev_record: dict[int, float], tiebreak: dict[int, float],
+              members: dict[int, str] | None = None) -> pd.DataFrame:
+    """Group standings and each team's place in its group, with the Cup tiebreakers.
+
+    `members` (team_id -> group) adds the teams with no game yet, at 0-0, after the others,
+    so the teams that have played keep the order a full tie falls back on."""
     teams: dict[int, dict] = {}
     for g in games:
         for t in (g.home, g.away):
@@ -72,26 +76,33 @@ def standings(games: list[GroupGame], prev_record: dict[int, float], tiebreak: d
         teams[g.away]["diff"] -= g.home_diff
         teams[g.home]["points"] += g.home_points
         teams[g.away]["points"] += g.away_points
+    for t, group in (members or {}).items():
+        teams.setdefault(t, {"team_id": t, "group": group, "wins": 0, "losses": 0, "diff": 0.0, "points": 0.0})
+    if not teams:
+        return pd.DataFrame(columns=["team_id", "group", "wins", "losses", "diff", "points", "prev", "draw", "place"])
     df = pd.DataFrame(teams.values())
     df["prev"] = df["team_id"].map(prev_record).fillna(0.5)
     df["draw"] = df["team_id"].map(tiebreak).fillna(0.0)
     places = {}
-    for group, members in df.groupby("group"):
-        ordered = _order_group(members, games)
+    for _, group_rows in df.groupby("group"):
+        ordered = _order_group(group_rows, games)
         for k, t in enumerate(ordered):
             places[t] = k + 1
     df["place"] = df["team_id"].map(places)
     return df.sort_values(["group", "place"]).reset_index(drop=True)
 
 
-def _order_group(members: pd.DataFrame, games: list[GroupGame]) -> list[int]:
-    rows = members.set_index("team_id")
+def _order_group(group_rows: pd.DataFrame, games: list[GroupGame]) -> list[int]:
+    rows = group_rows.set_index("team_id")
     order = []
-    by_wins = sorted(rows.index, key=lambda t: -rows.loc[t, "wins"])
+    # Wins, then fewer losses: partway through the group stage that puts 1-0, 0-0, 0-1 in that
+    # order. Once every team has played the same number of games, it is wins alone.
+    record = lambda t: (-rows.loc[t, "wins"], rows.loc[t, "losses"])
+    by_wins = sorted(rows.index, key=record)
     i = 0
     while i < len(by_wins):
         j = i
-        while j < len(by_wins) and rows.loc[by_wins[j], "wins"] == rows.loc[by_wins[i], "wins"]:
+        while j < len(by_wins) and record(by_wins[j]) == record(by_wins[i]):
             j += 1
         tied = by_wins[i:j]
         if len(tied) > 1:
@@ -159,11 +170,14 @@ def cup_setup(features: pd.DataFrame, season: int, as_of: str | None, live: bool
 
 
 def real_standings(setup: CupSetup) -> pd.DataFrame:
-    """Standings from the finished group games only (deterministic, no random draw used)."""
+    """Standings from the finished group games only (deterministic, no random draw used).
+    Every group team is listed, at 0-0 until its first game (all of them before the Cup starts)."""
+    g = setup.groups
+    members = dict(zip(g["home_team_id"], g["cup_group"])) | dict(zip(g["away_team_id"], g["cup_group"]))
     games = [GroupGame(r.cup_group, r.home_team_id, r.away_team_id, r.home_pts > r.away_pts,
                        *counted_result(r.home_pts, r.away_pts, r.overtime_periods))
-             for r in setup.groups[setup.groups["status"] == "final"].itertuples(index=False)]
-    return standings(games, setup.prev_record, {})
+             for r in g[g["status"] == "final"].itertuples(index=False)]
+    return standings(games, setup.prev_record, {}, members)
 
 
 @dataclass

@@ -222,16 +222,39 @@ def match_report(rows: pd.DataFrame, team_seasons: pd.DataFrame, players: pd.Dat
     for r in players.itertuples(index=False):
         any_team.setdefault(name_key(r.player_name), r.player_id)
     full = [(r.season, re.sub(r"[^a-z0-9]", "", r.team_name.lower()), r.team_id) for r in team_seasons.itertuples(index=False)]
+    # team_seasons fills in as teams play, so a team has no row for a season until its first
+    # game (on opening night, none do). Such a team is looked up under its latest earlier name.
+    # Only teams with no row that season are looked up this way, so a finished season, where
+    # every team has one, matches exactly as before.
+    listed = {}
+    for r in team_seasons.itertuples(index=False):
+        listed.setdefault(r.season, set()).add(r.team_id)
+    oldest_first = sorted(team_seasons.itertuples(index=False), key=lambda r: r.season)
+    unlisted = {}
+
+    def not_listed_yet(season):
+        if season not in unlisted:
+            latest = {}
+            for r in oldest_first:
+                if r.season < season and r.team_id not in listed.get(season, ()):
+                    latest[r.team_id] = r.team_name
+            unlisted[season] = list(latest.items())
+        return unlisted[season]
 
     def team_for(d, t):
         if not d or not t:
             return None
         season = season_of(d)
         found = names.get((season, nickname(t)))
+        text = re.sub(r"[^a-z0-9]", "", t.lower())
         if found is None:  # a name that wrapped onto two lines: "Minnesota" for "Minnesota Timberwolves"
-            text = re.sub(r"[^a-z0-9]", "", t.lower())
             starts = [tid for s_, name, tid in full if s_ == season and text and name.startswith(text)]
             found = starts[0] if len(starts) == 1 else None
+        if found is None:  # no game yet this season: the same two ways, by its latest earlier name
+            earlier = not_listed_yet(season)
+            same = [tid for tid, name in earlier if nickname(name) == nickname(t)]
+            starts = [tid for tid, name in earlier if text and re.sub(r"[^a-z0-9]", "", name.lower()).startswith(text)]
+            found = same[0] if len(same) == 1 else starts[0] if len(starts) == 1 else None
         return found
 
     out = rows.copy()

@@ -63,6 +63,7 @@ Ties are broken in this order:
 4. last season's regular-season record
 5. a random draw
 
+- **Every group team is listed,** at 0–0 until its first group game, so the table isn't empty before the Cup starts. Until every team has played the same number of games, teams are ranked by wins, then fewer losses (1–0, then 0–0, then 0–1), before the tiebreakers below. At the end of the group stage that changes nothing.
 - **The overtime rule:** overtime points don't count, so an overtime game counts as **0** point differential.
   - **Example:** a 130–120 double-overtime win adds nothing to the winner's differential.
 - **Estimated total points:** total points also count regulation only, and box scores only have final totals. When regulation ended both teams had the same score, so that score is estimated as the lower final score minus 10 points per overtime period.

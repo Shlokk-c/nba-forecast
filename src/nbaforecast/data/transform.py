@@ -55,8 +55,9 @@ def normalize_team_log(raw: pd.DataFrame) -> pd.DataFrame:
     Cup group games appear in both the regular-season log and the Cup ("IST") log, so the
     same (game, team) pair can show up twice; we keep one.
     """
-    if raw.empty:
-        return pd.DataFrame(columns=TEAM_BOX_COLUMNS + ["season", "game_date", "team_name"])
+    if raw.empty:  # what the logs return before a season's first game
+        # is_home must stay boolean: build_games selects home rows with it.
+        return pd.DataFrame(columns=TEAM_BOX_COLUMNS + ["season", "game_date", "team_name"]).astype({"is_home": bool})
     df = _lowercase(raw)
     df["game_id"] = df["game_id"].astype(str).str.zfill(10)
     df = df[df["game_id"].str[:3].isin(GAME_TYPES)]  # drop preseason and All-Star games

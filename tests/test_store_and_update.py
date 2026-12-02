@@ -140,6 +140,45 @@ def test_game_that_ends_between_the_downloads_waits_for_the_next_update(tmp_path
     assert conn.execute("SELECT COUNT(*) FROM team_box WHERE game_id = '0022400003'").fetchone()[0] == 0
 
 
+def test_new_season_before_its_first_game(tmp_path, conn):
+    # From July 1 the new season is the current one, and until its first game its logs are empty.
+    opener = [schedule_row("0022500001", LAL, MIN, status=1, date="2025-10-21"),
+              schedule_row("0022500002", BOS, NYK, status=1, date="2025-10-21")]
+    fake = FakeNBA({"2024-25": tiny_season(), "2025-26": {"schedule": opener}})
+    run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2025, 10, 21))
+    assert conn.execute("SELECT status, COUNT(*) FROM games WHERE season = 2025 GROUP BY status").fetchall() == [("scheduled", 2)]
+    assert conn.execute("SELECT COUNT(*) FROM games WHERE season = 2024 AND status = 'final'").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM team_seasons WHERE season = 2025").fetchone()[0] == 0
+
+
+def test_games_names_opponents_before_they_play_in_the_new_season(tmp_path, monkeypatch):
+    # In a season's first days the newest season in team_seasons lists only the teams that have
+    # played in it; `nba games` still names every opponent, by its latest abbreviation.
+    from dataclasses import replace
+
+    from rich.console import Console
+    from typer.testing import CliRunner
+
+    from nbaforecast import cli
+    from nbaforecast.config import load_config
+    from nbaforecast.data.transform import build_games, normalize_team_log
+
+    db = tmp_path / "nba.sqlite"
+    conn = store.connect(db)
+    store.upsert(conn, "games", build_games(normalize_team_log(df(game_rows("0022400001", LAL, MIN, 110, 103))), None, set()),
+                 ["game_id"])
+    store.upsert(conn, "team_seasons", pd.DataFrame([
+        {"season": 2024, "team_id": LAL, "team_abbr": "LAL", "team_name": "Lakers"},
+        {"season": 2024, "team_id": MIN, "team_abbr": "MIN", "team_name": "Timberwolves"},
+        {"season": 2025, "team_id": BOS, "team_abbr": "BOS", "team_name": "Celtics"}]), ["season", "team_id"])
+    conn.close()
+    monkeypatch.setattr(cli, "load_config", lambda: replace(load_config(), database=db))
+    monkeypatch.setattr(cli, "console", Console(width=200))
+    out = CliRunner().invoke(cli.app, ["games", "LAL"])
+    assert out.exit_code == 0, out.output
+    assert "vs MIN" in out.output and "?" not in out.output
+
+
 def test_an_old_games_stale_schedule_status_is_ignored(tmp_path, conn):
     # A schedule status that never updates can hold a finished game back for two days at most.
     season = tiny_season()

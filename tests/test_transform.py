@@ -133,6 +133,16 @@ def test_games_not_over_by_the_schedule_or_by_a_log_row_with_no_result():
     assert games_not_over(sched.drop(columns="gameStatus"), log.drop(columns="WL"), date(2026, 11, 30)) == set()
 
 
+def test_a_season_with_no_games_logged_yet_has_only_scheduled_games():
+    # Before a season's first game the logs come back empty.
+    log = normalize_team_log(df([]))
+    assert log.empty and log["is_home"].dtype == bool
+    sched = df([schedule_row("0022700001", LAL, MIN, status=1, date="2027-10-19"),
+                schedule_row("0022700002", BOS, NYK, status=1, date="2027-10-19")])
+    games = build_games(log, sched, set())
+    assert list(games["status"]) == ["scheduled", "scheduled"] and set(games["season"]) == {2027}
+
+
 def test_team_seasons_follow_a_franchise_by_id():
     rows = (game_rows("0020700001", LAL, MIN, 1, 0, season_id="22007")
             + game_rows("0020800001", LAL, MIN, 1, 0, season_id="22008"))

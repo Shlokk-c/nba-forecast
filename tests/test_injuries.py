@@ -96,6 +96,29 @@ def test_early_2019_reports_with_extra_columns():
     assert rows.iloc[0]["status"] == "Out" and rows.iloc[0]["team_name"] == "New Orleans Pelicans"
 
 
+def test_a_team_with_no_game_yet_this_season_is_matched_by_its_latest_name():
+    # team_seasons fills in as teams play: on opening night no team has a row for the new season.
+    rows = pd.DataFrame([{"game_date": "2026-10-20", "matchup": "BOS@NYK", "team_name": "New York Knicks",
+                          "player_name": "Brunson, Jalen", "status": "Out"},
+                         {"game_date": "2026-10-20", "matchup": "BOS@NYK", "team_name": "Boston",  # wrapped
+                          "player_name": "Tatum, Jayson", "status": "Out"},
+                         {"game_date": "2026-10-21", "matchup": "CHA@NOP", "team_name": "Charlotte Hornets",
+                          "player_name": "Ball, LaMelo", "status": "Out"},
+                         {"game_date": "2026-10-21", "matchup": "CHA@NOP", "team_name": "Hornets",  # nickname only
+                          "player_name": "Miller, Brandon", "status": "Out"}])
+    teams = pd.DataFrame([{"season": 2024, "team_id": 52, "team_name": "New York Knicks"},
+                          {"season": 2025, "team_id": 52, "team_name": "New York Knicks"},
+                          {"season": 2025, "team_id": 38, "team_name": "Boston Celtics"},
+                          {"season": 2013, "team_id": 66, "team_name": "Charlotte Bobcats"},   # its latest name wins
+                          {"season": 2025, "team_id": 66, "team_name": "Charlotte Hornets"},
+                          # New Orleans was the Hornets until 2013. It has played this season, so its
+                          # old name can't claim Charlotte's rows (the nickname-only one would be a tie).
+                          {"season": 2012, "team_id": 40, "team_name": "New Orleans Hornets"},
+                          {"season": 2026, "team_id": 40, "team_name": "New Orleans Pelicans"}])
+    out = match_report(rows, teams, pd.DataFrame(columns=["player_id", "player_name", "team_id"]))
+    assert list(out["team_id"]) == [52, 38, 66, 66]
+
+
 def test_a_team_name_that_wrapped_still_matches():
     rows = pd.DataFrame([{"game_date": "2019-10-30", "matchup": "MIN@WAS", "team_name": "Minnesota",
                           "player_name": "Bates-Diop, Keita", "status": "Out"}])

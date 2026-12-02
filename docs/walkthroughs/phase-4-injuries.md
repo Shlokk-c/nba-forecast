@@ -60,7 +60,7 @@ The NBA publishes a PDF listing each team's Out, Doubtful, Questionable and Prob
   - 2020-21 to 2025-26
   - this season, which drops the spaces from names ("PorterJr.,Kevin")
 - **Matching:**
-  - **Teams** match by nickname ("Philadelphia 76ers" → 76ers). A name that wraps onto two lines falls back to the city.
+  - **Teams** match by nickname ("Philadelphia 76ers" → 76ers). A name that wraps onto two lines falls back to the city. A team that hasn't played yet that season (all of them on opening night) matches under its latest earlier name, because a season's team names come from its games.
   - **Players** match by name: "Bagley III, Marvin" and "Marvin Bagley III" both become `marvinbagleyiii`, and accents are ignored, so Schröder matches Schroder.
   - **What stays unmatched:** about 1.5% of player listings, almost all two-way and G League players who have never played an NBA minute, so they have no value to lose.
 - **Each report's own publish time is stored.** A forecast uses only the latest report published at least 30 minutes before tip-off.

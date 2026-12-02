@@ -177,7 +177,9 @@ def games(team: str = typer.Argument(..., help="Team abbreviation, e.g. LAL"),
         console.print(f"[red]No team with abbreviation {team}.[/] Run `nba update` first if the database is empty.")
         raise typer.Exit(1)
     team_id = match[0]
-    names = dict(conn.execute("SELECT team_id, team_abbr FROM team_seasons WHERE season = (SELECT MAX(season) FROM team_seasons)"))
+    from nbaforecast import forecast
+    # Each franchise's latest abbreviation: the newest season lists only teams that have played in it.
+    names = {tid: t["abbr"] for tid, t in forecast.team_lookup(conn).items()}
     params = [team_id, team_id]
     season_filter = ""
     if season is not None:

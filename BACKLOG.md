@@ -27,16 +27,19 @@ The first four change margin2's forecasts, so each would need the research's che
 - **The full NBA tiebreaker list** for seeding (division leaders, record against playoff teams, and so on) instead of head-to-head, conference record and a draw.
 - **Strength uncertainty that shrinks over the season.** One spread (2 points) is used from November to April; it could be larger early and smaller late.
 - **Injuries in the season simulator.** Long-term absences (a star out for months) could carry into simulated future games.
+- **Odds after a season or Cup is over.** From the end of the Finals until the new season's schedule is stored, `nba playoffs`, `nba cup` and the dashboard re-simulate the season that just ended, and the dashboard's next-day arrow points back to that season's first day. Once a Cup or a season is over, showing the real results would be better.
 
 ## Data
 - **Vegas lines going forward.** The Odds API's free tier (you would sign up for a key) could log closing lines from now on, giving a real Vegas benchmark next season.
 - **Regulation scores for Cup overtime games.** Line scores by quarter would make the Cup's total-points tiebreaker exact instead of estimated.
 - **Postponed games (needs the owner's OK).** A postponed game left as "scheduled" at its old date blocks every model's locks for 3 days, because the freshness check thinks a recent score is missing. The rest input also counts it as played, so the next game can look like a back-to-back. This was there before margin2. The proposed rule: a game that isn't final, dated before the latest result, was postponed (margin2's fatigue input already reads it about this way). It changes the lock rule every model shares, so it waits for the owner.
 - **Injury rows under the wrong team (a step of its own, later).** The report reader sometimes files a player under the wrong team. Two causes: a team name carried down from the rows above, and a fallback that matches a name to a player from any team when the listed team has none by that name. About 43 phantom players reach 2026-27's margin2 expected-out lists and injury inputs. Fixing it means re-reading every report, which changes margin's verified history and the research reference files, so it should be done on its own and re-verified.
+- **The season that just ended isn't downloaded again after July 1.** From July 1 `nba update` refreshes only the new season. So a game still "scheduled" at the last update before then stays that way: a Finals game with no update after it, or anything when the Finals run past July 1, as in 2021. `--rebuild` reads the same saved download, so it can't help. Proposed fix: also refresh the previous season, playoffs included, while it still has a scheduled game dated before today, or when the last update was before July 1. Until then, run `nba update` once after the Finals end.
 
 ## Speed
 - **Cache the feature table between runs.** `nba today` and `nba update` rebuild every input from scratch, about 40 seconds now. Saving the table, keyed on the same fingerprint of the input tables the dashboard already uses, would make a second run on the same data take seconds.
 
 ## Dashboard
 - **A team page:** rating history, schedule, and odds over time.
+- **The Cup panel during the group stage.** It shows "Simulating…" until every group game is final, because it only draws the knockout bracket. It could draw the group tables, or "N of 60 group games played", in the meantime.
 - **A history of playoff and Cup odds,** for example a chart of title odds through the season.
