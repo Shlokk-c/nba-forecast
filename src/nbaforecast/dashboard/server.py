@@ -210,6 +210,12 @@ def _int(x):
     return None if pd.isna(x) else int(x)
 
 
+def _projected(g) -> dict:
+    """The projected score as the cards show it, rounded so a favourite is never shown tied."""
+    score = forecast.projected_score(g.proj_home, g.proj_away)
+    return {"proj_home": score[0] if score else None, "proj_away": score[1] if score else None}
+
+
 def _clean(value):
     """Floats rounded (NaN as None), nested dicts and lists included, so it's JSON-ready."""
     if isinstance(value, dict):
@@ -315,7 +321,7 @@ def tonight(date: str | None = None):
             "away": side(g.away_team_id, g.away_elo, getattr(g, "b2b_away", 0)),
             "home_prob": round(g.home_prob, 4), "home_margin": round(g.home_margin, 1),
             "elo_home_prob": _round(elo_prob.get(g.game_id)),
-            "proj_home": _round(g.proj_home, 0), "proj_away": _round(g.proj_away, 0),
+            **_projected(g),
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
             "status": g.status, "home_pts": _int(g.home_pts), "away_pts": _int(g.away_pts),
             "locked": g.game_id in locked,
@@ -360,7 +366,7 @@ def challenger(date: str | None = None):
     locked = {r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE game_date = ? AND model = ?",
                                           (target, name))}
     out = [{"game_id": g.game_id, "home_prob": round(g.home_prob, 4), "home_margin": round(g.home_margin, 1),
-            "proj_home": _round(g.proj_home, 0), "proj_away": _round(g.proj_away, 0),
+            **_projected(g),
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
             "out_home": _out(fc, g, "home"), "out_away": _out(fc, g, "away"), "locked": g.game_id in locked}
            for g in games.itertuples()]

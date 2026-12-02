@@ -216,10 +216,24 @@ def log_500(answers):
     return routes
 
 
+def playoff_order(answers):
+    """Title odds and projected records that disagree: IND has a sliver of a title chance and CHI
+    none, but CHI projects better. The table follows the record."""
+    routes = copy.deepcopy(answers)
+    teams = [("IND", 28.4, 0.04, 0.001), ("CHI", 32.6, 0.15, 0.0), ("BOS", 54.2, 1.0, 0.12),
+             ("NYK", 52.1, 0.99, 0.08), ("DET", 52.9, 0.99, 0.07)]
+    routes["/api/playoffs"]["body"] = {**PLAYOFFS, "teams": [
+        {"team": t, "name": f"Team {t}", "conference": "East", "wins": w, "wins_low": int(w) - 6,
+         "wins_high": int(w) + 6, "playin": 0.1, "make_playoffs": p, "second_round": p / 2, "conf_finals": p / 4,
+         "finals": p / 8, "title": title} for t, w, p, title in teams]}
+    return routes
+
+
 BROKEN = ["status", "log", "health"]
 SCENARIOS = {"as served": copy.deepcopy, "challenger failed": challenger_failed, "old server": old_server,
              "after the switch": after_the_switch, "provisional after the switch": provisional_after_the_switch,
-             "provisional": provisional, "log 500": log_500, **{f"broken {s}": broken(s) for s in BROKEN}}
+             "provisional": provisional, "log 500": log_500, "playoff order": playoff_order,
+             **{f"broken {s}": broken(s) for s in BROKEN}}
 
 
 def draw_all(scenarios, tmp_path, app=APP):
@@ -361,3 +375,9 @@ def test_a_failed_request_is_named_and_the_rest_drawn(drawn):
     _, page = drawn["log 500"]
     assert page["errors"] == [] and page["text"]["subtitle"] == "Some data failed to load: /api/log 500"
     assert page["html"]["games"].count('<div class="game">') > 0 and "validation" in page["html"]["scores"]
+
+
+def test_the_playoff_tables_follow_the_projected_record(drawn):
+    _, page = drawn["playoff order"]
+    assert page["errors"] == []
+    assert re.findall(r'<td class="t">([A-Z]+)</td>', page["html"]["po-East"]) == ["BOS", "DET", "NYK", "CHI", "IND"]

@@ -321,6 +321,22 @@ def team_lookup(conn) -> dict[int, dict[str, str]]:
     return {tid: {"abbr": abbr, "name": name} for tid, abbr, name in rows}
 
 
+def projected_score(home, away) -> tuple[int, int] | None:
+    """A projected score rounded for display, (home, away), or None when there isn't one.
+
+    Rounding each side on its own can show a slight favourite as tied: 113.3 to 112.8 reads
+    113-113. Games don't end tied, so when two different projections round to the same number,
+    the favourite is put a point ahead, keeping the total about the same: 114-113.
+    """
+    if home is None or away is None or pd.isna(home) or pd.isna(away):
+        return None
+    h, a = round(home), round(away)
+    if h == a and home != away:
+        ahead = round((home + away + 1) / 2)
+        h, a = (ahead, ahead - 1) if home > away else (ahead - 1, ahead)
+    return int(h), int(a)
+
+
 def reasons(row, settings: EloSettings) -> list[tuple[str, float]]:
     """Why the favorite is favored, in points, from the favorite's side.
 

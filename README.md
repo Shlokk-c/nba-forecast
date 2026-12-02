@@ -154,7 +154,7 @@ tests/           # model math, no-peeking checks, tiebreakers, parsers, dashboar
 uv run pytest
 ```
 
-349 tests, 50–55 seconds (measured at low priority on one thread). They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network. The 12 dashboard page tests run the page's JavaScript in [Node](https://nodejs.org/), and skip if it isn't installed.
+353 tests, 50–55 seconds (measured at low priority on one thread). They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network. The 13 dashboard page tests run the page's JavaScript in [Node](https://nodejs.org/), and skip if it isn't installed.
 
 Three more tests are opt-in. They rebuild margin2 from the real database, through a read-only connection, and check that it matches the research forecasts and that the margin model's forecasts haven't moved. They take a minute or two, and they compare against the reference files in the git-ignored `research/` folder, so they skip without it:
 

@@ -334,8 +334,9 @@ function renderPlayoffs(po) {
     return `<span class="heat" style="background:rgba(34,211,238,${alpha})">${label}</span>`;
   };
   for (const conf of ['East', 'West']) {
+    // By projected record, like standings, then the odds (as `nba playoffs` lists them).
     const rows = po.teams.filter(t => t.conference === conf)
-      .sort((a, b) => b.title - a.title || b.make_playoffs - a.make_playoffs || b.wins - a.wins);
+      .sort((a, b) => b.wins - a.wins || b.make_playoffs - a.make_playoffs || b.title - a.title);
     $('po-' + conf).innerHTML = rows.map(t => `<tr title="${esc(t.name)}: ${t.wins_low}–${t.wins_high} wins in 80% of seasons">
       <td class="t">${esc(t.team)}</td><td>${Math.round(t.wins)}–${82 - Math.round(t.wins)}</td>
       <td>${heat(t.make_playoffs)}</td><td>${heat(t.second_round)}</td><td>${heat(t.conf_finals)}</td>

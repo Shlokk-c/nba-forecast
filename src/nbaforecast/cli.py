@@ -529,11 +529,12 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
         sep = " vs " if g.neutral_site else " @ "
         tag = " · Cup" if isinstance(g.cup_stage, str) else ""
         why = ", ".join(f"{v:+.1f} {k}" for k, v in forecast.reasons_for(fc, g)[:3])
-        proj = "—" if g.proj_home != g.proj_home else f"{g.proj_away:.0f}–{g.proj_home:.0f}"
+        score = forecast.projected_score(g.proj_home, g.proj_away)
+        proj = "—" if score is None else f"{score[1]}–{score[0]}"
         result = ""
         if g.status == "final":
             hit = (g.home_pts > g.away_pts) == home_fav
-            result = f"{g.away_pts}–{g.home_pts} " + ("[green]hit[/]" if hit else "[red]miss[/]")
+            result = f"{int(g.away_pts)}–{int(g.home_pts)} " + ("[green]hit[/]" if hit else "[red]miss[/]")
         table.add_row(tip, f"{abbr(g.away_team_id)}{sep}{abbr(g.home_team_id)}{tag}", f"{pick} {prob:.0%}", *cells,
                       f"{pick} −{abs(g.home_margin):.1f}", proj, why, result)
     console.print(table)
@@ -610,7 +611,7 @@ def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
         pick = abbr(e.home_team_id) if home_fav else abbr(e.away_team_id)
         final, result = "—", "pending"
         if e.status == "final":
-            final = f"{e.away_pts}–{e.home_pts}"
+            final = f"{int(e.away_pts)}–{int(e.home_pts)}"   # whole points: a pending game makes the column decimal
             result = "[green]hit[/]" if e.hit else "[red]miss[/]"
         table.add_row(e.game_date, f"{abbr(e.away_team_id)} @ {abbr(e.home_team_id)}", pick,
                       f"{max(e.home_prob, 1 - e.home_prob):.0%}", f"−{abs(e.home_margin):.1f}", final, result)
@@ -649,7 +650,9 @@ def playoffs(sims: int = typer.Option(None, help="Simulated seasons (default fro
     for conf in ("East", "West"):
         if conference and conference.lower() != conf.lower():
             continue
-        rows = odds[odds["conference"] == conf].sort_values(["title", "make_playoffs", "wins"], ascending=False)
+        # By projected record, like standings (wins to one decimal, as the dashboard gets them), then the odds.
+        rows = (odds[odds["conference"] == conf].assign(by_wins=lambda d: d["wins"].round(1))
+                .sort_values(["by_wins", "make_playoffs", "title"], ascending=False))
         table = Table(title=f"{conf} · {result.sims:,} simulated seasons")
         for col in ["Team", "Proj. W–L", "Range", "Playoffs", "Play-in", "2nd round", "Conf. finals", "Finals", "Title"]:
             table.add_column(col, justify="left" if col == "Team" else "right")
