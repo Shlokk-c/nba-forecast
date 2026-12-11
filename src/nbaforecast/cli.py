@@ -11,8 +11,18 @@
     nba log               how the saved forecasts have done
     nba dashboard         open the dashboard in a browser tab
 
+    nba auto install      turn on the automatic update (macOS): saves each day's forecasts before tip-off
+    nba auto status       what it has done today and will do next
+    nba auto remove       turn it off (its record and logs in data/auto are kept)
+    nba auto run          one check, as launchd runs it every 15 minutes (--dry-run [--at TIME] to see the decision)
+    nba auto notify-test  send a test notification
+
 Three models are logged side by side: elo, margin and margin2. main_model in config.yaml
 leads; the other of margin and margin2 is the challenger (margin2 until a switch).
+
+While the automatic update is on, `nba today` never saves forecasts (it says when the job
+will), and `nba update` saves them only inside the job's window for the day, the hour
+before the first game (or at once with --save-now). While it's off, both save as before.
 """
 
 import re
@@ -85,10 +95,49 @@ def _print_checks(conn) -> int:
     return len(errors)
 
 
+def _waiting(holder: dict) -> None:
+    """Shown while `nba update` or `nba today` waits for the run lock."""
+    from nbaforecast import autorun
+    console.print(f"Waiting for {escape(autorun.describe_holder(holder))} to finish... Ctrl+C to stop waiting.")
+
+
+def _say(text: str) -> None:
+    """Print plain text as it is: no markup, no highlighting, no wrapping."""
+    console.print(escape(text), highlight=False, soft_wrap=True)
+
+
+def _autorun_line(cfg, for_today: bool) -> str | None:
+    """The automatic update's line for `nba status` (always) or `nba today` (only when
+    something needs a look). It never stops the command it's part of."""
+    try:
+        from nbaforecast import autorun_status, launchd
+        from nbaforecast.config import PROJECT_ROOT
+        job = launchd.job_state(PROJECT_ROOT)
+        return autorun_status.today_line(cfg, job=job) if for_today else autorun_status.status_line(cfg, job=job)
+    except Exception as error:
+        return None if for_today else f"Automatic update: unknown ({error})"
+
+
 @app.command()
-def update(rebuild: bool = typer.Option(False, help="Reprocess every season from saved responses.")):
+def update(rebuild: bool = typer.Option(False, help="Reprocess every season from saved responses."),
+           save_now: bool = typer.Option(False, "--save-now", help="While the automatic update is on: save "
+                                         "today's forecasts now, before its window opens.")):
     """Download new games, store them, and run the data checks."""
+    from nbaforecast import autorun
+
     cfg = load_config()
+    with autorun.run_lock(autorun.paths(cfg).lock, "nba update", wait=True, on_wait=_waiting):
+        errors, held = _update(cfg, rebuild, save_now)
+    if held:   # after the lock is let go: while this command holds it, status shows it as a run going on
+        _print_today_line(cfg)   # the job's own line, when something needs a look
+    raise typer.Exit(1 if errors else 0)
+
+
+def _update(cfg, rebuild: bool, save_now: bool) -> tuple[int, bool]:
+    """`nba update`'s steps, holding the run lock. Returns the data checks' error count, and
+    whether the save was left to the automatic update (decision 2)."""
+    from nbaforecast import autorun
+
     conn = store.connect(cfg.database)
     fetcher = Fetcher(cfg.raw_cache_dir, cfg.delay_seconds, cfg.timeout_seconds, cfg.max_retries)
 
@@ -117,6 +166,10 @@ def update(rebuild: bool = typer.Option(False, help="Reprocess every season from
         console.print(f"[yellow]Couldn't read the injury report: {error}[/]")
     if not errors:
         from nbaforecast import forecast
+        gate = autorun.manual_save(cfg, conn, "update", save_now=save_now)
+        if not gate.allowed:   # the automatic update is on and its window isn't open yet
+            _say(gate.note)
+            return errors, True
         # elo and margin are locked before margin2 is built; margin2's failures never cost them anything.
         models, saved = forecast.run_and_lock(conn, cfg, status=console.status)
         if sum(saved.values()):
@@ -127,7 +180,7 @@ def update(rebuild: bool = typer.Option(False, help="Reprocess every season from
             line = f"Not saved to the prediction log: {escape(forecast.why_nothing_saved(conn, models=models))}."
             console.print(line if fresh else f"[yellow]{line}[/]")
         _warn_skipped(models)
-    raise typer.Exit(1 if errors else 0)
+    return errors, False
 
 
 @app.command()
@@ -162,6 +215,7 @@ def status():
         table.add_row(season_label(season), *[f"{c:,}" for c in counts])
     console.print(table)
     console.print(f"Last update: {store.get_meta(conn, 'last_update_date') or 'never'}")
+    _say(_autorun_line(load_config(), for_today=False))
 
 
 @app.command()
@@ -474,21 +528,25 @@ def tune():
 @app.command()
 def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: today, US Eastern)."),
           model: str = typer.Option(None, help=f"{MODEL_CHOICES} (default: main_model in config.yaml).")):
-    """Today's forecasts. Games that haven't tipped off are saved to the prediction log (every model's)."""
-    from nbaforecast import forecast
+    """Today's forecasts. Games that haven't tipped off are saved to the prediction log (every model's),
+    unless the automatic update is on: then it saves them, and this says when."""
+    from nbaforecast import autorun, forecast
 
     _check_model(model)
     cfg = load_config()
     conn = _connect()
-    fresh, stale = forecast.data_is_fresh(conn, forecast.eastern_today())
-    # Locked as each model is ready (elo and margin before margin2 is built), when the data is fresh.
-    models, saved = forecast.run_and_lock(conn, cfg, lock=fresh, status=console.status)
+    with autorun.run_lock(autorun.paths(cfg).lock, "nba today", wait=True, on_wait=_waiting):
+        gate = autorun.manual_save(cfg, conn, "today")
+        fresh, stale = forecast.data_is_fresh(conn, forecast.eastern_today())
+        # Locked as each model is ready (elo and margin before margin2 is built), when the data is fresh.
+        models, saved = forecast.run_and_lock(conn, cfg, lock=fresh and gate.allowed, status=console.status)
+    held = None if gate.allowed else gate.note
     fc = models.get(model) if model else forecast.main_forecast(models, cfg)
     if fc is None:
         why = models.skipped.get(model) or (forecast.MARGIN2_OFF if model == forecast.CHALLENGER else
                                             "none for this season")
         console.print(f"[red]No forecasts from model {model!r}: {escape(why)}.[/]")
-        _print_saved(conn, saved, stale if not fresh else None)   # the other models are locked all the same
+        _print_saved(conn, saved, stale if not fresh else None, held=held)   # the others are locked all the same
         raise typer.Exit(1)
     preds = fc.predictions
     target = day or forecast.eastern_today().isoformat()
@@ -498,8 +556,9 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
         games_today = forecast.slate(preds, target) if target else games_today
     if games_today.empty:
         console.print(f"No games on {day or 'the schedule'}.")
-        _print_saved(conn, saved, stale if not fresh else None)
+        _print_saved(conn, saved, stale if not fresh else None, held=held)
         _warn_skipped(models)
+        _print_today_line(cfg)
         raise typer.Exit(0)
 
     teams = forecast.team_lookup(conn)
@@ -567,23 +626,44 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
             if not getattr(g, "has_report", 1) and g.status != "final" and upcoming:
                 console.print(f"  [dim]{abbr(g.away_team_id)} @ {abbr(g.home_team_id)}: no injury report 30+ min before "
                               f"tip yet (run `nba injuries`)[/]")
-    _print_saved(conn, saved, stale if not fresh else None, fc.model, target)
+    _print_saved(conn, saved, stale if not fresh else None, fc.model, target, held=held)
     _warn_skipped(models)
+    _print_today_line(cfg)
 
 
 def _print_saved(conn, saved: dict[str, int], stale: str | None, model: str | None = None,
-                 target: str | None = None) -> None:
-    """What `nba today` saved to the prediction log (run_and_lock), or why nothing was."""
+                 target: str | None = None, held: str | None = None) -> None:
+    """What `nba today` saved to the prediction log (run_and_lock), or why nothing was. `held`
+    is given while the automatic update is on: then nothing was saved here, and `held` says when
+    the job will save ('' when there is nothing left to save today)."""
+    if held is not None:
+        if held:
+            _say(held)
+        if model is not None:
+            console.print(f"Prediction log: {_locked(conn, target, model)} {model} forecasts locked for {target}.")
+        return
     if stale is not None:
         console.print(f"[yellow]Not saved to the prediction log: {stale}.[/]")
         return
     line = f"Prediction log: {sum(saved.values())} new forecast(s) saved (" + \
         ", ".join(f"{n} {m}" for m, n in saved.items()) + ")"
     if model is not None:
-        locked = conn.execute("SELECT COUNT(*) FROM predictions WHERE game_date = ? AND model = ?",
-                              (target, model)).fetchone()[0]
-        line += f"; {locked} {model} forecasts locked for {target}"
+        line += f"; {_locked(conn, target, model)} {model} forecasts locked for {target}"
     console.print(line + ".")
+
+
+def _locked(conn, target: str, model: str) -> int:
+    """How many of `target`'s games have a saved forecast from `model`."""
+    return conn.execute("SELECT COUNT(*) FROM predictions WHERE game_date = ? AND model = ?",
+                        (target, model)).fetchone()[0]
+
+
+def _print_today_line(cfg) -> None:
+    """The yellow line about the automatic update that `nba today` (and an `nba update` that
+    left the save to the job) prints when something needs a look."""
+    line = _autorun_line(cfg, for_today=True)
+    if line:
+        console.print(f"[yellow]{escape(line)}[/]")
 
 
 @app.command()
@@ -839,6 +919,126 @@ def dashboard(port: int = typer.Option(8000, help="Local port."),
     if not no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run("nbaforecast.dashboard.server:app", host="127.0.0.1", port=port, log_level="warning")
+
+
+auto_app = typer.Typer(help="The automatic update (macOS): saves each day's forecasts before tip-off.",
+                       no_args_is_help=True)
+app.add_typer(auto_app, name="auto")
+
+
+@auto_app.command("install")
+def auto_install(dry_run: bool = typer.Option(False, "--dry-run", help="Print the plist and the steps; "
+                                              "write and load nothing.")):
+    """Turn on the automatic update: install and load its launchd job (checks every 15 minutes)."""
+    from nbaforecast import autorun, autorun_entry, autorun_status, forecast, launchd
+    from nbaforecast.config import PROJECT_ROOT
+
+    cfg = load_config()
+    p = autorun.paths(cfg)
+    lock = lambda: autorun.run_lock(p.lock, "nba auto install", wait=True, on_wait=_waiting)
+    code = launchd.install(PROJECT_ROOT, cfg.database, lock, dry_run=dry_run, say=_say)
+    if dry_run or code:
+        raise typer.Exit(code)
+    autorun_entry.append_record(p.runs, {"event": "installed", "at": autorun.stamp(forecast.utc_now()),
+                                         "commit": autorun.git_commit(PROJECT_ROOT)})
+    if cfg.auto.notify:
+        autorun_entry.notify(autorun_entry.NOTICE_TITLE, "The automatic update is on. A notice like this one "
+                             "appears only when something needs a look.")
+    _say("The automatic update is on: launchd runs a check every 15 minutes, starting now.")
+    _say("macOS may show 'Background Items Added'. The item can appear as python3.12 or as an unidentified "
+         "developer in System Settings > General > Login Items & Extensions: leave it switched on.")
+    _say("A test notification was sent. If none appeared, open Script Editor once and allow its notifications "
+         "(System Settings > Notifications > Script Editor); nba auto notify-test sends another.")
+    for line in autorun_status.status_lines(cfg):
+        _say(line)
+
+
+@auto_app.command("status")
+def auto_status():
+    """What the automatic update has done today and will do next."""
+    from nbaforecast import autorun_status
+
+    for line in autorun_status.status_lines(load_config()):
+        _say(line)
+
+
+@auto_app.command("remove")
+def auto_remove():
+    """Turn off the automatic update: unload its launchd job and delete the plist (data/auto is kept)."""
+    from nbaforecast import autorun, autorun_entry, forecast, launchd
+
+    cfg = load_config()
+    p = autorun.paths(cfg)
+    lock = lambda: autorun.run_lock(p.lock, "nba auto remove", wait=True, on_wait=_waiting)
+    code = launchd.remove(lock, say=_say)
+    if code == 0:
+        autorun_entry.append_record(p.runs, {"event": "removed", "at": autorun.stamp(forecast.utc_now())})
+    raise typer.Exit(code)
+
+
+@auto_app.command("run")
+def auto_run(dry_run: bool = typer.Option(False, "--dry-run", help="Print what a check would decide; download, "
+                                          "write and start nothing."),
+             at: str = typer.Option(None, "--at", help="With --dry-run: decide for this moment, an ISO time in UTC "
+                                    "such as 2026-12-04T23:00:00Z.")):
+    """One check, as launchd runs it every 15 minutes. It follows the same rule, so it's safe to run by hand."""
+    from nbaforecast import autorun, autorun_entry, forecast
+
+    if at is not None and not dry_run:
+        console.print("[red]--at only works with --dry-run.[/]")
+        raise typer.Exit(2)
+    if not dry_run:
+        raise typer.Exit(autorun_entry.main(["run"]))
+    try:
+        moment = _utc_time(at) if at else forecast.utc_now()
+    except ValueError:
+        console.print(f"[red]--at must be an ISO time such as 2026-12-04T23:00:00Z, not {escape(at)}.[/]")
+        raise typer.Exit(2)
+    for line in autorun.explain(load_config(), moment):
+        _say(line)
+
+
+def _utc_time(text: str) -> datetime:
+    """An ISO time; one written without a zone is taken as UTC."""
+    moment = datetime.fromisoformat(text)
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
+
+
+@auto_app.command("notify-test")
+def auto_notify_test():
+    """Send one test notification, to check that macOS shows them."""
+    from nbaforecast import autorun_entry
+
+    if autorun_entry.notify(autorun_entry.NOTICE_TITLE, "Test: the automatic update's notices look like this."):
+        _say("Sent a test notification. If none appeared, open Script Editor once and allow its notifications "
+             "(System Settings > Notifications > Script Editor).")
+    else:
+        console.print("[red]Couldn't run osascript, so no notification was sent.[/]")
+        raise typer.Exit(1)
+
+
+@auto_app.command("attempt", hidden=True)
+def auto_attempt(day: str = typer.Option(..., "--day", help="The Eastern day to save, YYYY-MM-DD."),
+                 kind: str = typer.Option("lock", "--kind", help="lock (download and save) or refresh (download only)."),
+                 last_chance: bool = typer.Option(False, "--last-chance", help="Save even without a current "
+                                                  "injury report."),
+                 run_id: str = typer.Option(None, "--run-id", help="Set by the check that started this run.")):
+    """One try of the automatic update. A check starts it; it gates itself (the day and the
+    window), so running it by hand can't save at the wrong time."""
+    import signal
+
+    from nbaforecast import autorun
+
+    if kind not in ("lock", "refresh"):
+        console.print("[red]--kind must be lock or refresh.[/]")
+        raise typer.Exit(2)
+    previous = signal.signal(signal.SIGTERM, autorun.stop_on_sigterm)   # stopped: transactions roll back
+    try:
+        outcome = autorun.attempt(load_config(), date.fromisoformat(day), kind, last_chance=last_chance,
+                                  run_id=run_id, say=_say, show_checks=_print_checks)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    _say(f"Outcome: {outcome.outcome}" + (f" ({outcome.detail})" if outcome.detail else ""))
 
 
 @app.callback()

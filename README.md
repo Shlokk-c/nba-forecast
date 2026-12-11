@@ -68,6 +68,7 @@ uv sync
 uv run nba update              # first run downloads 2004-05 to today: ~150 requests, about 15 minutes
 uv run nba injuries --backfill # optional: every injury report since 2019-20, about an hour the first time
 uv run nba dashboard           # opens http://127.0.0.1:8000 (this Mac only)
+uv run nba auto install        # optional, macOS: save each day's forecasts automatically (see below)
 ```
 
 ## Commands
@@ -86,12 +87,28 @@ uv run nba dashboard           # opens http://127.0.0.1:8000 (this Mac only)
 | `nba odds FILE.csv` | Imports Vegas lines you downloaded yourself, as a backtest benchmark |
 | `nba tune` | Searches Elo settings on the tuning seasons |
 | `nba status`, `nba check`, `nba games LAL` | What's stored, the data checks, and a team's recent games to compare with nba.com |
+| `nba auto install`, `nba auto status`, `nba auto remove` | The automatic update (macOS): turn it on, see what it did today and will do next, turn it off. `nba auto run --dry-run` shows what a check would decide now (`--at` for another time) |
 
 Run each one with `uv run`, for example `uv run nba today`.
 
 **Run times.** `nba update` and `nba today` take about 40 seconds and up to about 1.9 GB of memory, against about 10 seconds and 0.9 GB before margin2. Elo and margin are locked about 9 seconds in; margin2 is locked when its own build finishes, in the same run, and if it fails the other two are locked all the same. On the dashboard, margin2's numbers fill in about 30–50 seconds after new data, and nothing else waits for them. `nba backtest --model margin2` takes 3–4 minutes.
 
-**When to run it.** Once a day, about an hour before the first game. Each game's forecast is saved once, by the first run before it starts, so that run should have the day's injury report; a run after midnight Eastern can save the day's forecasts before those reports are out. Running it while games are on is safe: a game still being played stays scheduled until it's over. If last night's late game is still on after midnight, a run saves nothing until it ends.
+## Running it every day (macOS)
+
+`uv run nba auto install` sets up a launchd job that saves each day's forecasts before tip-off, with nobody at the Mac. Nothing else changes: the models, the lock rule and the prediction log are the same as for a run by hand.
+
+- **When it runs.** launchd starts a check every 15 minutes. A check reads the schedule from the database and almost always just waits. An hour before the first game of the day that still needs saving (never before 8 AM Eastern), it runs what `nba update` does: download, data checks, the injury report, then the models, saving every game of the day that hasn't tipped off.
+- **The injury report.** It saves once a report published in the last hour is in. If none is, it tries again 15 minutes later, and at its last chance before tip-off it saves anyway and says so.
+- **Limits.** At most 4 tries a day, at least 10 minutes apart. The day's tries end early at midnight Eastern, when a recent game has no final score, or when a second run fails its data checks, finds the download wrong or crashes.
+- **Days without games.** When neither today nor tomorrow has a game stored, it downloads once from 10 AM Eastern, so a game added to the schedule (an NBA Cup knockout game, say) isn't missed. The day before a game day it doesn't: that day's own run downloads. In the offseason it downloads once a week.
+- **Only committed code.** A run starts only when `src`, `config.yaml`, `pyproject.toml` and `uv.lock` are committed on `main`, so a half-edited file never makes a saved forecast.
+- **Quiet unless something needs a look.** A macOS notification appears, at most once a day for each kind, when the day's forecasts still aren't saved after two tries (or after one, when the next try would come too late for a game), when a missing final score or uncommitted code blocks saving, when a save had no current injury report or margin2 missed games, or when the job can't run. `nba auto status` shows the day in full; `nba status`, `nba today` and the dashboard's sidebar show one line. Everything it writes is in `data/auto/`: leave that folder in place while the job is on.
+- **Manual commands while it's on.** `nba today` shows the forecasts but doesn't save them: it says when the job will, or, when the job may not (no check lately, a failed check, uncommitted code, its tries over for the day), why and which command saves now. `nba update` saves only inside the job's window, or at once with `--save-now`. `nba auto remove` turns the job off, and both commands save as before.
+- **The Mac has to be awake.** A check that finds the window opening within 17 minutes keeps the Mac awake until it opens. A Mac asleep through the whole window saves nothing for the games that tipped off meanwhile. The rest are saved from an hour before the next game still to tip, at once if that hour has already begun.
+
+On install, macOS may ask to allow a background item (it can show as python3.12), and notifications come from Script Editor: allow them once, and `nba auto notify-test` sends one. [docs/walkthroughs/automatic-update.md](docs/walkthroughs/automatic-update.md) goes through real days, failures included.
+
+**Without it** (or on another computer), run `nba update` once a day, about an hour before the first game. Each game's forecast is saved once, by the first run before it starts, so that run should have the day's injury report; a run after midnight Eastern can save the day's forecasts before those reports are out. Running it while games are on is safe: a game still being played stays scheduled until it's over. If last night's late game is still on after midnight, a run saves nothing until it ends.
 
 ## How the forecasts stay honest
 
@@ -128,16 +145,20 @@ src/nbaforecast/
 ├── eval/        # backtests, metrics, calibration charts, input experiments, simulator backtests
 ├── dashboard/   # FastAPI server and one plain HTML/CSS/JS page
 ├── forecast.py  # today's forecasts, the prediction log, playoff and Cup odds
+├── autorun.py         # the automatic update: when to run (decide), one try, one check, its notices
+├── autorun_entry.py   # what launchd starts: the heartbeat, then the check (standard library only)
+├── autorun_status.py  # `nba auto status`, and its line in `nba status`, `nba today` and the dashboard
+├── launchd.py         # `nba auto install` and `remove`: the plist and launchctl
 └── cli.py       # the `nba` command
-docs/            # RESULTS.md and a plain-English walkthrough of each phase, plus margin2's
+docs/            # RESULTS.md and a plain-English walkthrough of each phase, plus margin2's and the automatic update's
 reports/         # experiment log, backtest tables, calibration charts
-tests/           # model math, no-peeking checks, tiebreakers, parsers, dashboard, margin2
+tests/           # model math, no-peeking checks, tiebreakers, parsers, dashboard, margin2, the automatic update
 ```
 
 ## Docs
 
 - **[docs/RESULTS.md](docs/RESULTS.md):** every result, and what was tried and dropped.
-- **[docs/walkthroughs/](docs/walkthroughs/):** what each phase built and found, in plain English, and [how margin2 came about](docs/walkthroughs/phase-8-margin2.md).
+- **[docs/walkthroughs/](docs/walkthroughs/):** what each phase built and found, in plain English, [how margin2 came about](docs/walkthroughs/phase-8-margin2.md) and [how the automatic update decides](docs/walkthroughs/automatic-update.md).
 - **[PLAN.md](PLAN.md):** the plan this was built from.
 - **[BACKLOG.md](BACKLOG.md):** ideas for later.
 
@@ -154,7 +175,7 @@ tests/           # model math, no-peeking checks, tiebreakers, parsers, dashboar
 uv run pytest
 ```
 
-353 tests, 50–55 seconds (measured at low priority on one thread). They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network. The 13 dashboard page tests run the page's JavaScript in [Node](https://nodejs.org/), and skip if it isn't installed.
+618 tests, about 60–70 seconds (measured at low priority on one thread). They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network. The automatic update's tests use a fake launchctl, a fake clock and fake child runs: no test installs a job, shows a notification or starts a download. The 16 dashboard page tests run the page's JavaScript in [Node](https://nodejs.org/), and skip if it isn't installed.
 
 Three more tests are opt-in. They rebuild margin2 from the real database, through a read-only connection, and check that it matches the research forecasts and that the margin model's forecasts haven't moved. They take a minute or two, and they compare against the reference files in the git-ignored `research/` folder, so they skip without it:
 

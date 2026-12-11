@@ -140,7 +140,8 @@ def add_margin2(conn, cfg: Config, models: Models) -> Models:
     return models
 
 
-def run_and_lock(conn, cfg: Config, *, lock: bool = True, status=None) -> tuple[Models, dict[str, int]]:
+def run_and_lock(conn, cfg: Config, *, lock: bool = True, status=None,
+                 day: date | None = None) -> tuple[Models, dict[str, int]]:
     """Every model's forecasts (as run_models), locked in two steps: what `nba update` and
     `nba today` run.
 
@@ -149,20 +150,22 @@ def run_and_lock(conn, cfg: Config, *, lock: bool = True, status=None) -> tuple[
     or a hard stop while it's built (Ctrl+C, the process killed), never costs the others their
     locks. A game that tips off in between is locked by the others only, and the head-to-head
     leaves it out. lock=False only runs the models. `status(text)`, when given, returns a
-    context manager shown while each step runs (the command line's spinner). Returns the
-    models (skipped models in `skipped`) and how many forecasts each model saved.
+    context manager shown while each step runs (the command line's spinner). `day`, when
+    given (the automatic update passes the Eastern day it is saving), makes both lock steps
+    save nothing once it is no longer that day. Returns the models (skipped models in
+    `skipped`) and how many forecasts each model saved.
     """
     status = status or (lambda text: nullcontext())
     challenger = challenger_model(cfg)
     with status("Running the models..."):
         models = run_models(conn, cfg, include_margin2=False)
-    saved = lock_all(conn, models, challenger=challenger) if lock else {}
+    saved = lock_all(conn, models, challenger=challenger, day=day) if lock else {}
     ran = CHALLENGER in models or CHALLENGER in models.skipped
     if cfg.margin2.enabled and models.features is not None and not ran:
         with status("Running margin2 (under a minute on the full database)..."):
             add_margin2(conn, cfg, models)
         if lock and CHALLENGER in models:
-            saved.update(lock_all(conn, models, challenger=challenger, only=(CHALLENGER,)))
+            saved.update(lock_all(conn, models, challenger=challenger, only=(CHALLENGER,), day=day))
     return models, saved
 
 
@@ -264,7 +267,7 @@ def missing_players(fc: ModelForecast, row, side: str) -> list[tuple[str, float]
 
 
 def lock_all(conn, models: dict[str, ModelForecast], now_utc: datetime | None = None, *,
-             challenger: str = CHALLENGER, only=None) -> dict[str, int]:
+             challenger: str = CHALLENGER, only=None, day: date | None = None) -> dict[str, int]:
     """Lock today's forecasts from the models in `models` (or only those named in `only`),
     under one rule and one clock.
 
@@ -274,9 +277,12 @@ def lock_all(conn, models: dict[str, ModelForecast], now_utc: datetime | None = 
     margin2 until the switch, margin after it). It is locked last, and a failure while locking
     it costs the others nothing: it is recorded in models.skipped when `models` came from
     run_models, and otherwise raised once the others are locked. Any other model's failure is
-    raised at once.
+    raised at once. With `day` given, nothing is saved once that clock is past that Eastern day
+    (wrong_day): a run that froze while the Mac slept can't save the next day's games.
     """
     now_utc = now_utc or utc_now()
+    if wrong_day(now_utc, day):
+        return {name: 0 for name in models if only is None or name in only}
     names = [n for n in models if n != challenger] + [n for n in models if n == challenger]
     saved, unrecorded = {}, None
     for name in names:
@@ -305,6 +311,12 @@ def utc_now() -> datetime:
 
 def eastern_today(now_utc: datetime | None = None) -> date:
     return (now_utc or utc_now()).astimezone(EASTERN).date()
+
+
+def wrong_day(now_utc: datetime, day: date | None) -> bool:
+    """True when a run meant for Eastern day `day` reads a clock that is already past it (or
+    before it). `day=None` means any day is fine: what every manual command passes."""
+    return day is not None and eastern_today(now_utc) != day
 
 
 def utc_stamp(moment: datetime) -> str:
@@ -439,14 +451,17 @@ def why_nothing_saved(conn, now_utc: datetime | None = None, models: dict | None
 
 
 def lock_predictions(conn, predictions: pd.DataFrame, settings, now_utc: datetime | None = None,
-                     model: str = MODEL) -> int:
+                     model: str = MODEL, *, day: date | None = None) -> int:
     """Save forecasts for today's games that haven't tipped off.
 
     Only today's: tomorrow's forecast should include tonight's results, and a saved
     forecast can't be replaced. Insert-only: a game that already has a saved forecast
     keeps it, even if the model or the data changes later. Returns how many were saved.
+    With `day` given, nothing is saved unless it is still that Eastern day (wrong_day).
     """
     now_utc = now_utc or utc_now()
+    if wrong_day(now_utc, day):
+        return 0
     today = eastern_today(now_utc)
     fresh, _ = data_is_fresh(conn, today)
     if not fresh:

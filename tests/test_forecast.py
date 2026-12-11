@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pandas as pd
 import pytest
@@ -339,3 +339,49 @@ def test_the_clock_every_lock_reads_can_be_set(conn, monkeypatch):
     assert forecast.lock_all(conn, {"elo": forecast.ModelForecast("elo", preds, SETTINGS, None, 2.5)}) == {"elo": 3}
     stamps = {r[0] for r in conn.execute("SELECT locked_at_utc FROM predictions")}
     assert stamps == {"2023-10-28T12:00:00Z"}
+
+
+# --- the automatic update's day: a run meant for one Eastern day saves nothing on the next ---
+
+def test_a_run_meant_for_yesterday_saves_nothing_today(conn):
+    # A run for Oct 28 that froze while the Mac slept wakes at 8 AM ET on Oct 29, with Oct 28's
+    # results in: without `day` it would save Oct 29's games before their own run.
+    games = league_in(conn)
+    conn.execute("UPDATE games SET status = 'final', home_pts = 110, away_pts = 100 WHERE game_date = '2023-10-28'")
+    preds = run_elo(games, SETTINGS).predictions
+    morning = at("2023-10-29T12:00:00")
+    assert forecast.lock_predictions(conn, preds, SETTINGS, now_utc=morning, day=date(2023, 10, 28)) == 0
+    assert forecast.lock_all(conn, {"elo": forecast.ModelForecast("elo", preds, SETTINGS, None, 2.5)},
+                             now_utc=morning, day=date(2023, 10, 28)) == {"elo": 0}
+    assert conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0] == 0
+    assert forecast.lock_predictions(conn, preds, SETTINGS, now_utc=morning, day=date(2023, 10, 29)) == 3
+    conn.execute("DELETE FROM predictions")
+    assert forecast.lock_predictions(conn, preds, SETTINGS, now_utc=morning) == 3   # day=None: any day, as before
+
+
+def test_lock_all_on_the_wrong_day_names_only_the_models_asked_for(conn):
+    games = league_in(conn)
+    preds = run_elo(games, SETTINGS).predictions
+    models = {name: forecast.ModelForecast(name, preds, SETTINGS, None, 2.5) for name in ("elo", "margin", "margin2")}
+    late = at("2023-10-29T12:00:00")
+    assert forecast.lock_all(conn, models, late, day=date(2023, 10, 28)) == {"elo": 0, "margin": 0, "margin2": 0}
+    assert forecast.lock_all(conn, models, late, only=("margin2",), day=date(2023, 10, 28)) == {"margin2": 0}
+
+
+def test_run_and_lock_passes_the_day_to_both_lock_steps(conn, monkeypatch):
+    from nbaforecast.config import load_config
+
+    def run_models(conn, cfg, include_margin2=False):
+        models = forecast.Models()
+        models.features = pd.DataFrame()   # margin2 is built next, from these
+        return models
+
+    seen = []
+    monkeypatch.setattr(forecast, "run_models", run_models)
+    monkeypatch.setattr(forecast, "add_margin2", lambda conn, cfg, models: models.update(margin2=None) or models)
+    monkeypatch.setattr(forecast, "lock_all", lambda conn, models, **kw: seen.append((kw.get("only"), kw.get("day"))) or {})
+    forecast.run_and_lock(conn, load_config(), day=date(2023, 10, 28))
+    assert seen == [(None, date(2023, 10, 28)), (("margin2",), date(2023, 10, 28))]   # elo and margin, then margin2
+    seen.clear()
+    forecast.run_and_lock(conn, load_config())
+    assert seen == [(None, None), (("margin2",), None)]

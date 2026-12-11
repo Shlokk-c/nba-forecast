@@ -159,7 +159,7 @@ def old_server(answers):
     """A dashboard started before this update serves the old answers (no challenger anywhere)
     while the browser loads the new page."""
     old = copy.deepcopy(answers)
-    for key in ("challenger", "main_model", "main_state", "odds_model"):
+    for key in ("challenger", "main_model", "main_state", "odds_model", "autorun"):
         old["/api/status"]["body"].pop(key)
     for key in ("challenger", "out_label", "provisional", "provisional_note"):
         old["/api/tonight"]["body"].pop(key)
@@ -229,10 +229,24 @@ def playoff_order(answers):
     return routes
 
 
+def automatic_update(**row):
+    """The automatic update's row as /api/status sends it (autorun_status.summary)."""
+    def build(answers):
+        routes = copy.deepcopy(answers)
+        routes["/api/status"]["body"]["autorun"] = row
+        return routes
+    return build
+
+
+AUTO_SAVED = {"state": "on", "level": "ok", "text": "saved 5:31 PM · 5/5", "line": "Jan 8: 5 of 5 games saved at 5:31 PM CST"}
+AUTO_FAILED = {"state": "on", "level": "bad", "text": "not saved: run nba update",
+               "line": "Jan 8: 5 game(s) not saved, and no more automatic tries today: run nba update before 6:30 PM CST"}
 BROKEN = ["status", "log", "health"]
 SCENARIOS = {"as served": copy.deepcopy, "challenger failed": challenger_failed, "old server": old_server,
              "after the switch": after_the_switch, "provisional after the switch": provisional_after_the_switch,
              "provisional": provisional, "log 500": log_500, "playoff order": playoff_order,
+             "auto saved": automatic_update(**AUTO_SAVED), "auto failed": automatic_update(**AUTO_FAILED),
+             "auto unknown": automatic_update(state="unknown"),
              **{f"broken {s}": broken(s) for s in BROKEN}}
 
 
@@ -381,3 +395,31 @@ def test_the_playoff_tables_follow_the_projected_record(drawn):
     _, page = drawn["playoff order"]
     assert page["errors"] == []
     assert re.findall(r'<td class="t">([A-Z]+)</td>', page["html"]["po-East"]) == ["BOS", "DET", "NYK", "CHI", "IND"]
+
+
+def test_the_sidebar_shows_the_automatic_update(drawn):
+    # Off here (no job installed): a dim row and no chip.
+    _, page = drawn["as served"]
+    assert '<div><span>auto update</span><span class="dim" title="off">off</span></div>' in page["html"]["sys"]
+    assert "auto update" not in page["html"]["chips"]
+    _, page = drawn["auto saved"]
+    assert page["errors"] == []
+    assert (f'<span class="ok" title="{AUTO_SAVED["line"]}">saved 5:31 PM · 5/5</span>') in page["html"]["sys"]
+    assert "auto update" not in page["html"]["chips"]
+    _, page = drawn["auto unknown"]
+    assert '<div><span>auto update</span><span class="" title="">unknown</span></div>' in page["html"]["sys"]
+
+
+def test_a_day_the_automatic_update_failed_gets_a_red_chip(drawn):
+    _, page = drawn["auto failed"]
+    assert page["errors"] == [] and page["logged"] == []
+    assert '<span class="bad" title="' in page["html"]["sys"] and ">not saved: run nba update</span>" in page["html"]["sys"]
+    assert (f'<span class="chip bad" title="{AUTO_FAILED["line"]}">auto update · not saved: run nba update</span>'
+            in page["html"]["chips"])
+    css = (server.STATIC / "style.css").read_text()
+    assert ".chip.bad{" in css and ".sys .dim{" in css
+
+
+def test_a_server_without_the_automatic_update_shows_no_row(drawn):
+    _, page = drawn["old server"]
+    assert page["errors"] == [] and "auto update" not in page["html"]["sys"] + page["html"]["chips"]

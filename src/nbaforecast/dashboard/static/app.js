@@ -30,6 +30,22 @@ function challengerBadge(ch) {
   return `<span class="${cls}" title="${esc(ch.note ?? ch.state)}">${esc(word)}</span>`;
 }
 
+// The automatic update's colour: ok (green), warn (amber), bad (red), dim (off), plain (no colour).
+const AUTO_CLASSES = ['ok', 'warn', 'bad', 'dim'];
+
+function autoRow(auto) {
+  // No row when the server predates the automatic update (it sends no autorun block).
+  if (!auto) return '';
+  const cls = AUTO_CLASSES.includes(auto.level) ? auto.level : '';
+  return `<div><span>auto update</span><span class="${cls}" title="${esc(auto.line ?? '')}">${esc(auto.text ?? auto.state)}</span></div>`;
+}
+
+function autoChip(auto) {
+  // A red chip only when the automatic update needs a look (not saved, no check-in, can't run).
+  if (!auto || auto.level !== 'bad') return '';
+  return `<span class="chip bad" title="${esc(auto.line ?? '')}">auto update · ${esc(auto.text ?? auto.state)}</span>`;
+}
+
 function renderSidebar(status) {
   lastStatus = status;
   const fresh = status.fresh ? '<span class="ok">● synced</span>' : '<span class="warn">● stale</span>';
@@ -42,7 +58,7 @@ function renderSidebar(status) {
     <div><span>games stored</span><span>${(status.games_final ?? 0).toLocaleString()}</span></div>
     <div><span>no-peeking</span>${peekBadge(status.no_peeking)}</div>
     <div><span>${esc(ch.model)} (challenger)</span>${challengerBadge(ch)}</div>
-    <div><span>${esc(ch.model)} no-peeking</span>${peekBadge(ch.no_peeking)}</div>`;
+    <div><span>${esc(ch.model)} no-peeking</span>${peekBadge(ch.no_peeking)}</div>${autoRow(status.autorun)}`;
   // When the main model has no forecasts (margin2 failed after the switch), the page shows what it falls back to.
   const mainChip = main !== status.model
     ? `<span class="chip" title="${esc(status.main_state ?? '')}">main_model ${esc(main)} · ${esc(stateWord(status.main_state))}</span>` : '';
@@ -50,7 +66,7 @@ function renderSidebar(status) {
     <span class="chip live">Model online</span>
     <span class="chip">${esc(status.model)} model</span>${mainChip}
     <span class="chip" title="${esc(ch.note ?? ch.state)}">challenger ${esc(ch.model)} · ${esc(stateWord(ch.state))}</span>
-    <span class="chip">home court +${esc(status.settings?.home_court_points ?? '—')} pts</span>`;
+    <span class="chip">home court +${esc(status.settings?.home_court_points ?? '—')} pts</span>${autoChip(status.autorun)}`;
   $('brand-model').textContent = `forecast · ${status.model}`;
   document.querySelectorAll('.odds-model').forEach(e => { e.textContent = status.odds_model ?? 'margin'; });
 }

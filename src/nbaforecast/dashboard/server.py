@@ -5,7 +5,8 @@ static/ fetches these endpoints and draws everything. It listens on 127.0.0.1 on
 nothing is reachable from outside this Mac.
 
     /api/status      data freshness, games stored, no-peeking checks, the shown model's settings,
-                     and the challenger's state (read from the cache, never waiting for it)
+                     the challenger's state (read from the cache, never waiting for it), and the
+                     automatic update's state (autorun_status.summary; it never calls launchctl)
     /api/tonight     today's games (or the next day with games) with the main model's forecasts and reasons
     /api/challenger  the challenger's forecasts for one day: margin2 (margin if main_model is margin2).
                      margin2 is computed apart, about a minute the first time, so nothing else waits for it.
@@ -272,6 +273,11 @@ def status():
         shown = forecast.CHALLENGER
     settings = {"elo": cfg.elo, "margin": cfg.margin, forecast.CHALLENGER: cfg.margin2}.get(shown)
     other = forecast.challenger_model(cfg)
+    try:   # the automatic update's row: read from its files and the plist, never from launchctl
+        from nbaforecast import autorun_status
+        autorun = autorun_status.summary(cfg)
+    except Exception:
+        autorun = {"state": "unknown"}
     return {
         "last_update": store.get_meta(conn, "last_update_date"),
         "last_game": last_game,
@@ -288,6 +294,7 @@ def status():
         "challenger": {"model": other, "state": _challenger_state(cfg),
                        "no_peeking": store.get_meta(conn, f"no_peeking_{other}") or "not run yet"},
         "odds_model": ODDS_MODEL,
+        "autorun": autorun,
     }
 
 

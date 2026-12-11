@@ -3,7 +3,37 @@
 import pandas as pd
 import pytest
 
+from nbaforecast import autorun, autorun_entry, launchd
 from nbaforecast.data import store
+
+
+def refuse(name):
+    def refused(*args, **kwargs):
+        raise AssertionError(f"tests must not call {name}: give the test its own fake")
+    return refused
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_launchd_notifications_or_runs(tmp_path_factory):
+    """For the whole session: no launchctl, no ~/Library/LaunchAgents, no notification, no
+    child run, no caffeinate, no DNS lookup, no git, no sleeping, and no check run against the
+    real config.yaml and database (run_check). The entry module's data/auto is a temp folder.
+    A test that needs one of these replaces it with its own fake (monkeypatch puts the refusal
+    back afterwards). With no plist in the stand-in LaunchAgents folder, the automatic update
+    reads as off, so `nba today` and `nba update` behave as they always have, even on a Mac
+    where the job is installed. Session-wide because module fixtures (the dashboard's answers)
+    run before function ones."""
+    patch = pytest.MonkeyPatch()
+    agents = tmp_path_factory.mktemp("LaunchAgents")
+    patch.setattr(launchd, "launch_agents_dir", lambda: agents)
+    patch.setattr(launchd, "run_command", refuse("launchd.run_command"))
+    patch.setattr(autorun_entry, "notify", refuse("autorun_entry.notify"))
+    patch.setattr(autorun_entry, "AUTO_DIR", tmp_path_factory.mktemp("auto"))
+    for name in ("start_child", "keep_awake", "network_ready", "run_tool", "sleep_until", "run_check"):
+        patch.setattr(autorun, name, refuse(f"autorun.{name}"))
+    patch.setattr(autorun, "lower_priority", lambda: None)
+    yield
+    patch.undo()
 
 LAL, MIN, BOS, NYK = 1610612747, 1610612750, 1610612738, 1610612752
 ABBR = {LAL: "LAL", MIN: "MIN", BOS: "BOS", NYK: "NYK"}

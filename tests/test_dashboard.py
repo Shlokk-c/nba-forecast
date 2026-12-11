@@ -156,3 +156,18 @@ def test_the_dashboard_keeps_its_models_across_log_and_meta_writes(fake_db):
     conn.commit()
     bump(db)
     assert server._features() is not features and server._models() is not models
+
+
+def test_status_carries_the_automatic_updates_row(fake_db, monkeypatch):
+    # Read from the plist and data/auto only (no launchctl): off here, as no job is installed.
+    from nbaforecast import autorun_status
+
+    auto = server.status()["autorun"]
+    assert (auto["state"], auto["level"], auto["text"]) == ("off", "dim", "off")
+    json.dumps(auto)
+
+    def broken(cfg, now=None, job=None):
+        raise OSError("data/auto can't be read")
+
+    monkeypatch.setattr(autorun_status, "summary", broken)
+    assert server.status()["autorun"] == {"state": "unknown"}   # the page shows that; the endpoint never fails

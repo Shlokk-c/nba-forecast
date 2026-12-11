@@ -122,10 +122,13 @@ CREATE TABLE IF NOT EXISTS predictions (
 """
 
 
-def connect(path: Path | str) -> sqlite3.Connection:
+def connect(path: Path | str, timeout: float = 5.0) -> sqlite3.Connection:
+    """Open (or create) the database. `timeout` is how many seconds a statement waits while
+    another connection is writing before it fails with 'database is locked': Python's 5 by
+    default; the automatic update waits longer, so an open dashboard can't fail its run."""
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, timeout=timeout)
     conn.executescript(SCHEMA)
     set_meta(conn, "schema_version", str(SCHEMA_VERSION))
     return conn

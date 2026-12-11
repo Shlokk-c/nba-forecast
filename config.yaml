@@ -10,6 +10,18 @@ requests:
   timeout_seconds: 45            # give up on a single request after this long
   max_retries: 4                 # retries per request, waiting 5s, 10s, 20s, 40s
 
+# The automatic update (macOS): `nba auto install` turns it on, `nba auto remove` off.
+# A check runs every 15 minutes and only touches the network when a run is due; the rule is
+# in docs/walkthroughs/automatic-update.md. Times are US Eastern, like NBA game dates.
+auto:
+  lead_minutes: 60               # start 60 minutes before the first open game of the day (30-180)
+  earliest_hour_et: 8            # never before 8:00 AM ET (5-12)
+  tries_per_day: 4               # at most 4 tries per Eastern day, at least 10 minutes apart (1-6)
+  download_retries: 2            # retries per stats.nba.com request in an automatic run (0-4)
+  report_max_age_minutes: 60     # hold off once if the newest injury report is older than this (30-240)
+  refresh_hour_et: 10            # a day with nothing to save downloads once, from 10:00 AM ET (6-16)
+  notify: true                   # a macOS notification when something needs a look
+
 # Elo model (Phase 2). Tuned by `nba tune` on 2005-2018 only, then compared on 2019-2023.
 # Every run is in reports/experiments.csv; docs/walkthroughs/phase-2-elo.md explains the picks.
 elo:

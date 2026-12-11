@@ -93,6 +93,30 @@ class Margin2Settings:
 
 
 @dataclass(frozen=True)
+class AutoSettings:
+    """The automatic update (autorun.py): when its runs start and how hard they try.
+
+    Each setting has a range, so a typo can't make the job start at 3 AM or try 50 times.
+    """
+    lead_minutes: int = 60             # start this long before the first open game of the day
+    earliest_hour_et: int = 8          # and never before this hour, US Eastern
+    tries_per_day: int = 4             # lock runs and refreshes together, per Eastern day
+    download_retries: int = 2          # retries per stats.nba.com request (`nba update` keeps max_retries)
+    report_max_age_minutes: int = 60   # an injury report older than this isn't current
+    refresh_hour_et: int = 10          # an off-day refresh waits until this hour, US Eastern
+    notify: bool = True                # macOS notifications when something needs a look
+
+    RANGES = {"lead_minutes": (30, 180), "earliest_hour_et": (5, 12), "tries_per_day": (1, 6),
+              "download_retries": (0, 4), "report_max_age_minutes": (30, 240), "refresh_hour_et": (6, 16)}
+
+    def __post_init__(self):
+        for name, (low, high) in self.RANGES.items():
+            value = getattr(self, name)
+            if not low <= value <= high:
+                raise ValueError(f"auto.{name} must be between {low} and {high}, not {value}")
+
+
+@dataclass(frozen=True)
 class SimSettings:
     sims: int = 10_000
     tau: float = 2.0
@@ -120,6 +144,7 @@ class Config:
     simulator: SimSettings = SimSettings()
     splits: Splits = Splits()
     reports_dir: Path = PROJECT_ROOT / "reports"
+    auto: AutoSettings = AutoSettings()
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -141,6 +166,7 @@ def load_config(path: Path | None = None) -> Config:
         simulator=SimSettings(int(raw.get("simulator", {}).get("sims", 10_000)),
                               float(raw.get("simulator", {}).get("tau", 2.0))),
         splits=Splits(**{k: tuple(int(x) for x in v) for k, v in raw.get("splits", {}).items()}),
+        auto=_overridden(AutoSettings(), raw.get("auto"), "auto"),
     )
 
 

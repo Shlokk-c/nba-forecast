@@ -1,11 +1,13 @@
+import sqlite3
 from datetime import date
 
 import pandas as pd
+import pytest
 from conftest import BOS, LAL, MIN, NYK, df, game_rows, players_for, schedule_row
 
 from nbaforecast.data import store
 from nbaforecast.data.fetch import Fetcher
-from nbaforecast.data.update import requests_for_season, run_update
+from nbaforecast.data.update import SuspectData, requests_for_season, run_update
 
 
 class FakeNBA:
@@ -192,3 +194,64 @@ def test_postseason_requests_skipped_before_april_of_current_season():
     assert ("team_log", "Playoffs") not in kinds and ("team_log", "IST") in kinds
     assert ("team_log", "Playoffs") in requests_for_season(2024, date(2026, 11, 28))
     assert ("team_log", "IST") not in requests_for_season(2010, date(2026, 11, 28))
+
+
+# --- the automatic update's guard (guard=True): a download that looks wrong is not stored ------
+
+def finals(conn):
+    return conn.execute("SELECT COUNT(*) FROM games WHERE status = 'final'").fetchone()[0]
+
+
+def test_a_download_that_loses_stored_final_scores_is_refused_with_the_guard(tmp_path, conn):
+    fake = FakeNBA({"2024-25": tiny_season()})
+    run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2025, 1, 5))
+    cut_off = tiny_season()   # a game log cut off before the second game
+    cut_off["team_log"] = [r for r in cut_off["team_log"] if r["GAME_ID"] != "0022400002"]
+    cut_off["player_log"] = [r for r in cut_off["player_log"] if r["GAME_ID"] != "0022400002"]
+    fake.seasons["2024-25"] = cut_off
+    with pytest.raises(SuspectData, match=r"1 game\(s\) stored as final have no final score .*0022400002"):
+        run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2025, 1, 6), guard=True)
+    assert finals(conn) == 2   # the stored season is left as it was
+    run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2025, 1, 6))
+    assert finals(conn) == 1   # without the guard (`nba update`), stored as downloaded
+
+
+def test_a_recent_schedule_final_missing_from_the_game_log_is_refused_with_the_guard(tmp_path, conn):
+    season = tiny_season(extra_schedule=[schedule_row("0022400003", LAL, BOS, status=3, date="2024-10-22")])
+    fake = FakeNBA({"2024-25": season})
+    with pytest.raises(SuspectData, match=r"the schedule calls 1 recent game\(s\) final.*0022400003"):
+        run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2024, 10, 23), guard=True)
+    assert conn.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 0
+    run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2024, 10, 23))
+    assert conn.execute("SELECT COUNT(*) FROM games WHERE game_id = '0022400003'").fetchone()[0] == 0   # dropped
+
+
+def test_the_guard_lets_through_games_still_being_played(tmp_path, conn):
+    # Yesterday's late game: the schedule says it just ended (3), the log has its score so far
+    # and no result yet. It's held as scheduled, as without the guard.
+    season = tiny_season(extra_schedule=[schedule_row("0022400003", LAL, BOS, status=3, date="2024-10-22")])
+    season["team_log"] += [dict(r, WL=None) for r in game_rows("0022400003", LAL, BOS, 98, 97, game_date="2024-10-22",
+                                                               minutes=239.9)]
+    season["player_log"] += players_for("0022400003", LAL, 98, minutes=239.9) + \
+        players_for("0022400003", BOS, 97, minutes=239.9)
+    run_update(conn, make_fetcher(tmp_path, FakeNBA({"2024-25": season})), first_season=2024,
+               today=date(2024, 10, 23), guard=True)
+    assert conn.execute("SELECT status FROM games WHERE game_id = '0022400003'").fetchone()[0] == "scheduled"
+    assert finals(conn) == 2
+
+
+def test_the_guard_lets_through_a_new_season_before_its_first_game(tmp_path, conn):
+    opener = [schedule_row("0022500001", LAL, MIN, status=1, date="2025-10-21")]
+    fake = FakeNBA({"2024-25": tiny_season(), "2025-26": {"schedule": opener}})
+    run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2025, 10, 21), guard=True)
+    run_update(conn, make_fetcher(tmp_path, fake), first_season=2024, today=date(2025, 10, 22), guard=True)
+    assert conn.execute("SELECT season, status FROM games WHERE season = 2025").fetchall() == [(2025, "scheduled")]
+
+
+def test_connect_waits_as_long_as_it_is_told(tmp_path, monkeypatch):
+    seen = []
+    real = sqlite3.connect
+    monkeypatch.setattr(store.sqlite3, "connect", lambda path, timeout: seen.append(timeout) or real(path))
+    store.connect(tmp_path / "a.sqlite").close()
+    store.connect(tmp_path / "a.sqlite", timeout=60).close()
+    assert seen == [5.0, 60]
