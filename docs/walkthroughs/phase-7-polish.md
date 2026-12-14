@@ -33,6 +33,7 @@ Two disclosures. The Phase 6 Cup backtest had already replayed the 2024 and 2025
 - **A final-test card** in Model health, next to the validation scores.
 - **A faster first load:** the server starts building inputs, models and simulations as soon as it launches, so the page is ready within a few seconds.
 - **Phone layout:** the sidebar becomes a compact bar across the top with swipeable section links. Section headers wrap, and jumping to a section no longer hides its title. Checked at 375 pixels wide: no sideways scrolling, and only wide tables scroll inside their own panels.
+  - *Changed in Dec 2026:* the links wrap onto another row instead of scrolling sideways, so all five stay in view (with short labels at 600 pixels wide and below), and they follow the page's order.
 - **Housekeeping:** switched to FastAPI's current startup hook, which removed two deprecation warnings.
 
 ## README and docs

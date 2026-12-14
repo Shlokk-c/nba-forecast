@@ -9,6 +9,8 @@ refuses every system seam, and each test that needs one passes its own fake. Tim
 import ast
 import json
 import os
+import plistlib
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -1624,7 +1626,7 @@ def status_after_a_failed_try(cfg, started, now):
 def test_status_names_the_game_the_next_try_comes_too_late_for(slate):
     # 7:15 PM ET: the 7:30 game can't get another try; the 7:30 check can still save the 8:00 one
     view = status_after_a_failed_try(slate, "2026-12-04T00:15:00Z", "2026-12-04T00:17Z")
-    assert (view.level, view.text) == ("warn", "retrying 6:30 PM")
+    assert (view.level, view.text) == ("warn", "retrying 7:30 PM ET")
     assert view.line == ("Dec 3: the last try didn't save (stats.nba.com didn't answer); next try 6:30 PM CST, too "
                          "late for the 6:30 PM CST game: run nba update before 6:30 PM CST")
 
@@ -1649,7 +1651,7 @@ def test_auto_status_names_uncommitted_code_before_the_window(slate, monkeypatch
     lines = autorun_status.status_lines(slate, now=now, job=JOB_ON)
     assert lines[-2] == ("Problems: the git guard would skip the automatic runs: uncommitted changes in src "
                          "(commit on main)")
-    assert autorun_status.summary(slate, now=now, job=JOB_ON)["text"] == "runs 5:30 PM"
+    assert autorun_status.summary(slate, now=now, job=JOB_ON)["text"] == "runs 6:30 PM ET"
 
 
 def test_auto_status_names_a_skipped_run_once(slate, monkeypatch):
@@ -1669,6 +1671,260 @@ def test_auto_status_runs_no_git_while_the_job_is_off(slate):
     # The conftest guard refuses git (run_tool): the off view must not ask.
     lines = autorun_status.status_lines(slate, now=at("2026-12-03T20:00Z"), job=launchd.JobState(False))
     assert lines[0] == "Automatic update: off. nba auto install turns it on (macOS)."
+
+
+# --- each model's saves: the challenger that fell short (Dec 13, 2026) -------------------------
+
+INSTALLED = {"event": "installed", "at": "2026-12-11T05:45:20Z", "commit": "658fe1e"}   # 12:45 AM ET on Dec 11
+INSTALLED_DEC1 = {"event": "installed", "at": "2026-12-01T12:00:00Z", "commit": "658fe1e"}   # before the slate's games
+# Dec 13's one lock run, as runs.jsonl has it: started 1:29 PM CST and ended 2:37 PM CST, but its own clock
+# (time.monotonic, which stops while the Mac sleeps) counted 65.5 seconds.
+DEC13_RUN = [{"event": "start", "run_id": "r13", "day": "2026-12-13", "kind": "lock", "at": "2026-12-13T19:29:12Z",
+              "number": 1, "last_chance": True},
+             {"event": "end", "run_id": "r13", "day": "2026-12-13", "kind": "lock", "at": "2026-12-13T20:37:54Z",
+              "outcome": "saved", "detail": "elo 6, margin 6, margin2 4",
+              "saved": {"elo": 6, "margin": 6, "margin2": 4},
+              "gaps": {"elo": 0, "margin": 0, "margin2": 0}, "skipped": {}, "report": "2026-12-13T19:15:00Z",
+              "report_current": True, "requests": 7, "seconds": 65.5}]
+DEC13_LINE = ("Dec 13: 6 of 6 games saved at 1:55 PM CST; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it "
+              "saved), more than 15 min after margin, so those 4 are left out of the head-to-head")
+
+
+def save_dec13(cfg, early=("elo", "margin"), late="margin2"):
+    """Dec 8 to 14, 2026 as stored on the evening of Dec 13. Dec 13 has 6 games from 3:00 PM ET (2:00 PM CST);
+    `early` saved all 6 at 1:55 PM CST, `late` only the last 4, at 2:37 PM CST, after BOS @ BKN (2:00) and
+    TOR @ OKC (2:30) had tipped. Dec 12: one game tipped unsaved, the other saved by all three, 7 minutes
+    apart. Dec 11's game and the games of Dec 10 and 8 (before the install) were never saved."""
+    conn = store.connect(cfg.database)
+    for game_id, day, tip in [("0022600320", "2026-12-08", "2026-12-09T00:00:00Z"),
+                              ("0022600330", "2026-12-10", "2026-12-11T00:00:00Z"),
+                              ("0022600331", "2026-12-10", "2026-12-11T01:00:00Z"),
+                              ("0022600340", "2026-12-11", "2026-12-12T01:00:00Z"),
+                              ("0022600341", "2026-12-12", "2026-12-12T22:00:00Z"),
+                              ("0022600342", "2026-12-12", "2026-12-13T00:00:00Z")]:
+        add_game(conn, game_id, day, tip, "final")
+    for model, locked in [("elo", "2026-12-12T23:27:58Z"), ("margin", "2026-12-12T23:27:58Z"),
+                          ("margin2", "2026-12-12T23:35:03Z")]:
+        add_prediction(conn, "0022600342", "2026-12-12", model, locked)
+    tips = ["2026-12-13T20:00:00Z", "2026-12-13T20:30:00Z", "2026-12-13T22:00:00Z", "2026-12-13T23:00:00Z",
+            "2026-12-14T00:00:00Z", "2026-12-14T02:00:00Z"]
+    for n, tip in enumerate(tips):
+        game_id = f"00226003{49 + n}"   # 0022600349 (BOS @ BKN) to 0022600354
+        add_game(conn, game_id, "2026-12-13", tip)
+        for model in early:
+            add_prediction(conn, game_id, "2026-12-13", model, "2026-12-13T19:55:30Z")
+        if n >= 2:
+            add_prediction(conn, game_id, "2026-12-13", late, "2026-12-13T20:37:54Z")
+    add_game(conn, "0022600355", "2026-12-14", "2026-12-15T00:00:00Z")
+    conn.commit()
+    conn.close()
+    for record in [INSTALLED, *DEC13_RUN]:
+        autorun_entry.append_record(autorun.paths(cfg).runs, record)
+    return cfg
+
+
+@pytest.fixture
+def guard_passes(monkeypatch):
+    """The git guard finds nothing (a job that is on makes nba auto status ask it, and conftest refuses git)."""
+    monkeypatch.setattr(autorun, "git_check", lambda root: "")
+
+
+@pytest.fixture
+def dec13(cfg, guard_passes):
+    return save_dec13(cfg)
+
+
+def status_at(cfg, now, job=JOB_ON):
+    """The view, `nba status`'s line, `nba today`'s line and `nba auto status` at `now`, the job checking in."""
+    autorun_entry.touch_heartbeat(autorun.paths(cfg).folder, at(now))
+    return (autorun_status.look(cfg, at(now), job), autorun_status.status_line(cfg, at(now), job),
+            autorun_status.today_line(cfg, at(now), job), autorun_status.status_lines(cfg, at(now), job))
+
+
+def test_status_names_the_challenger_games_that_tipped_and_the_saves_left_out_of_the_head_to_head(dec13):
+    # 3:00 PM CST on Dec 13. elo and margin saved every game, so nothing is red, but margin2 saved 4 of 6:
+    # 2 games had tipped by 2:37 PM, and its 4 came 42 minutes after margin's (more than the 15 allowed).
+    view, line, today, lines = status_at(dec13, "2026-12-13T21:00Z")
+    assert (view.level, view.text) == ("warn", "saved 2:55 PM ET · 6/6 · margin2 4/6")
+    assert view.line == DEC13_LINE
+    assert line == f"Automatic update: on · {DEC13_LINE}" and today == f"Automatic update: {DEC13_LINE}"
+    assert lines[1:4] == [
+        "Today, Sun Dec 13 (ET): 6 game(s) · first tip 3:00 PM ET (2:00 PM CST) · 6 saved by elo and margin",
+        "  Saved: elo and margin 6 of 6 at 1:55 PM CST · margin2 4 of 6 at 2:37 PM CST",
+        # The run's own clock counted 66 s; it ended 1 h 8 min after it started: the Mac slept in between.
+        "  Tries: 1 of 4 · 1:29 PM CST lock saved (7 requests, 66 s of work over 1 h 8 min: the Mac slept)"]
+    assert lines[-2] == f"Problems: {DEC13_LINE}"
+
+
+def test_last_game_days_mark_the_challengers_short_day_and_group_the_days_before_install(dec13):
+    view, _, _, lines = status_at(dec13, "2026-12-14T12:00Z")   # Monday morning: Dec 13 is the last game day
+    assert view.text == "runs 6:00 PM ET"
+    assert lines[-3] == ("Last game days: Dec 13 6/6 (margin2 4/6) · Dec 12 1/2 · Dec 11 0/1 · before install: "
+                         "Dec 10 0/2, Dec 8 0/1")
+    # Without an install record every day is before it, and the tag is said once.
+    with closing(sqlite3.connect(dec13.database)) as conn:
+        days = autorun_status.recent_days(conn, dec13, date(2026, 12, 14), None)
+    assert days == ("Last game days (before install): Dec 13 6/6 (margin2 4/6) · Dec 12 1/2 · Dec 11 0/1 · "
+                    "Dec 10 0/2 · Dec 8 0/1")
+
+
+def test_a_challenger_turned_off_is_never_short(dec13):
+    off = replace(dec13, margin2=replace(dec13.margin2, enabled=False))
+    view, _, today, lines = status_at(off, "2026-12-13T21:00Z")
+    assert (view.level, view.text) == ("ok", "saved 2:55 PM ET · 6/6")
+    assert view.line == "Dec 13: 6 of 6 games saved at 1:55 PM CST"
+    assert today is None and lines[2] == "  Saved: elo and margin 6 of 6 at 1:55 PM CST"
+    assert "margin2" not in status_at(off, "2026-12-14T12:00Z")[3][-3]
+
+
+def test_after_a_switch_the_challenger_is_margin(cfg, guard_passes):
+    # main_model: margin2. elo and margin2 must save every game; margin is the challenger, compared with margin2.
+    switched = save_dec13(replace(cfg, main_model="margin2"), early=("elo", "margin2"), late="margin")
+    view, _, _, lines = status_at(switched, "2026-12-13T21:00Z")
+    assert (view.level, view.text) == ("warn", "saved 2:55 PM ET · 6/6 · margin 4/6")
+    assert view.line == ("Dec 13: 6 of 6 games saved at 1:55 PM CST; margin saved 4 of 6 at 2:37 PM CST "
+                         "(2 tipped before it saved), more than 15 min after margin2, so those 4 are left out of the "
+                         "head-to-head")
+    assert lines[2] == "  Saved: elo and margin2 6 of 6 at 1:55 PM CST · margin 4 of 6 at 2:37 PM CST"
+
+
+@pytest.mark.parametrize("margin2_at, level, text, line", [
+    # 58 seconds after elo and margin, as on a normal day: green, and the three are named together.
+    ("2026-12-03T23:31:58Z", "ok", "saved 6:31 PM ET · 2/2", "Dec 3: 2 of 2 games saved at 5:31 PM CST"),
+    # 15 minutes exactly: still compared.
+    ("2026-12-03T23:46:00Z", "ok", "saved 6:31 PM ET · 2/2", "Dec 3: 2 of 2 games saved at 5:31 PM CST"),
+    ("2026-12-03T23:46:01Z", "warn", "saved 6:31 PM ET · 2/2 · margin2 late",
+     "Dec 3: 2 of 2 games saved at 5:31 PM CST; margin2 saved 2 of 2 at 5:46 PM CST, more than 15 min after margin, "
+     "so those 2 are left out of the head-to-head"),
+])
+def test_the_challenger_is_short_only_past_the_head_to_heads_15_minutes(margin2_at, level, text, line, slate,
+                                                                       guard_passes):
+    with closing(sqlite3.connect(slate.database)) as conn:
+        for game_id in ("0022600101", "0022600102"):
+            for model in ("elo", "margin"):
+                add_prediction(conn, game_id, "2026-12-03", model)   # 5:31 PM CST
+            add_prediction(conn, game_id, "2026-12-03", "margin2", margin2_at)
+        conn.commit()
+    autorun_entry.append_record(autorun.paths(slate).runs, INSTALLED_DEC1)
+    view, _, _, lines = status_at(slate, "2026-12-04T00:00Z")
+    assert (view.level, view.text, view.line) == (level, text, line)
+    assert lines[2] == "  Saved: " + ("elo, margin and margin2 2 of 2 at 5:31 PM CST" if margin2_at < "2026-12-03T23:32"
+                                      else f"elo and margin 2 of 2 at 5:31 PM CST · margin2 2 of 2 at "
+                                           f"{autorun.local(at(margin2_at))}")
+
+
+def test_a_challenger_that_saved_nothing_is_short_before_its_games_tip(slate):
+    # The run saved elo and margin, and margin2 failed to build. Nothing more will save it today: amber at once.
+    with closing(sqlite3.connect(slate.database)) as conn:
+        for game_id in ("0022600101", "0022600102"):
+            for model in ("elo", "margin"):
+                add_prediction(conn, game_id, "2026-12-03", model)
+        conn.commit()
+    autorun_entry.append_record(autorun.paths(slate).runs, INSTALLED_DEC1)
+    autorun_entry.touch_heartbeat(autorun.paths(slate).folder, at("2026-12-03T23:40Z"))
+    view = autorun_status.look(slate, at("2026-12-03T23:40Z"), JOB_ON)
+    assert (view.level, view.text) == ("warn", "saved 6:31 PM ET · 2/2 · margin2 0/2")
+    assert view.line == "Dec 3: 2 of 2 games saved at 5:31 PM CST; margin2 saved none"
+    # Games that tipped before the job was installed don't count against it: the same day reads green.
+    today = autorun_status.read_today(slate, [INSTALLED], at("2026-12-03T23:40Z"))
+    assert autorun_status.judge(slate, today, at("2026-12-03T23:40Z"), None).level == "ok"
+
+
+def test_missed_games_come_before_the_challenger(dec13):
+    # BOS @ BKN tipped with no forecast at all: that's the day's state, whatever margin2 did.
+    with closing(sqlite3.connect(dec13.database)) as conn:
+        conn.execute("DELETE FROM predictions WHERE game_id = '0022600349'")
+        conn.commit()
+    view, _, _, lines = status_at(dec13, "2026-12-13T21:00Z")
+    assert (view.level, view.text) == ("warn", "missed 1 of 6")
+    assert view.line == "Dec 13: 5 of 6 games saved; 1 tipped before they could be"
+    assert lines[2] == "  Saved: elo and margin 5 of 6 at 1:55 PM CST · margin2 4 of 6 at 2:37 PM CST · 1 missed"
+
+
+@pytest.mark.parametrize("ended, seconds, shown", [
+    (None, 41.5, "42 s"),                                    # no end time: the run's own count
+    ("2026-12-03T23:31:12Z", 41.5, "42 s"),
+    ("2026-12-03T23:35:41Z", 41.5, "42 s"),                  # 299.5 s unaccounted for: not enough to say
+    ("2026-12-03T23:35:42Z", 41.5, "42 s of work over 5 min: the Mac slept"),   # 300.5 s
+    ("2026-12-04T01:30:00Z", 150.1, "150 s of work over 2 h: the Mac slept"),
+])
+def test_the_tries_line_says_when_the_mac_slept_through_a_try(ended, seconds, shown, cfg):
+    end = {"outcome": "saved", "requests": 7, "seconds": seconds, **({"at": ended} if ended else {})}
+    try_ = Try("a", "lock", at("2026-12-03T23:30:00Z"), "saved", "", end)
+    assert autorun_status.tries_line([try_], cfg) == f"1 of 4 · 5:30 PM CST lock saved (7 requests, {shown})"
+
+
+# --- a job installed from another copy of the project (a second checkout) ------------------------
+
+@pytest.fixture
+def agents(tmp_path, monkeypatch):
+    """A LaunchAgents folder of the test's own, and another copy of the project with its .venv."""
+    monkeypatch.setattr(launchd, "launch_agents_dir", lambda: tmp_path / "LaunchAgents")
+    other = tmp_path / "Projects" / "NBA Model"
+    python = Path(launchd.program_arguments(other)[0])
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    return other
+
+
+def install_plist(data: bytes):
+    launchd.plist_path().parent.mkdir(parents=True, exist_ok=True)
+    launchd.plist_path().write_bytes(data)
+
+
+def test_a_job_installed_from_another_copy_names_it_and_asks_nothing_here(agents, cfg):
+    # One job per Mac: installing or removing it here would take it from the other copy (and a copy off main
+    # would have every run skipped), so nothing suggests either. This copy's own records aren't listed.
+    install_plist(plistlib.dumps(launchd.plist_dict(agents)))
+    other = autorun_entry.tilde(str(agents))   # '~/Projects/NBA Model' on the owner's Mac
+    line = f"the job runs the copy in {other}, not this one; nothing needs doing here"
+    now = at("2026-12-14T12:00Z")
+    view = autorun_status.look(cfg, now)   # the plist only, as the dashboard reads it
+    assert (view.state, view.level, view.text, view.line, view.folder) == (
+        "elsewhere", "plain", "in another folder", line, other)
+    assert autorun_status.summary(cfg, now)["folder"] == other
+    assert autorun_status.status_line(cfg, now) == f"Automatic update: {line}"
+    assert autorun_status.today_line(cfg, now) is None
+    job = launchd.JobState(True, False, True, False)   # launchctl: loaded and switched on
+    lines = autorun_status.status_lines(cfg, now, job)
+    assert lines == [f"Automatic update: {line}", f"nba auto status in {other} shows the job's runs and saves"]
+    assert not autorun.paths(cfg).folder.exists()   # nothing read or written here
+    # launchd not running it is worth a look, though still nothing to do here.
+    unloaded = launchd.JobState(True, False, False, False)
+    stopped = autorun_status.look(cfg, now, unloaded)
+    assert stopped.level == "warn"
+    assert stopped.line == line + " (but launchd isn't running it: nba auto status there says why)"
+    assert autorun_status.today_line(cfg, now, unloaded) == f"Automatic update: {stopped.line}"
+
+
+@pytest.mark.parametrize("broken, problem", [
+    ("no python", "the installed job runs the copy in {other}, which has no .venv/bin/python: run uv sync there"),
+    ("gone", "the installed job runs the copy in {other}, which is gone: reinstall it (nba auto install) from the copy "
+             "that should run it"),
+    ("not a plist", "the installed job's plist doesn't name a copy of this project to run: reinstall it (nba auto "
+                    "install) from the copy that should run it"),
+])
+def test_a_job_whose_other_copy_cannot_run_is_a_problem(broken, problem, agents, slate):
+    install_plist(b"not a plist" if broken == "not a plist" else plistlib.dumps(launchd.plist_dict(agents)))
+    if broken == "no python":
+        Path(launchd.program_arguments(agents)[0]).unlink()
+    if broken == "gone":
+        shutil.rmtree(agents)
+    problem = problem.format(other=autorun_entry.tilde(str(agents)))
+    view = autorun_status.look(slate, at("2026-12-03T20:00Z"))
+    assert (view.state, view.level, view.text, view.line) == ("problem", "bad", "not running", problem)
+    # This copy's games, saves and tries aren't the job's, so `nba auto status` gives only the problem, which says
+    # what fixes it: no check time, no 'Turn off: nba auto remove' and nothing to install here.
+    lines = autorun_status.status_lines(slate, at("2026-12-03T20:00Z"), launchd.JobState(True, False, True, False))
+    assert lines == [f"Automatic update: problem · {problem}"]
+    assert lines[0] == autorun_status.status_line(slate, at("2026-12-03T20:00Z"))   # as `nba status` says it
+
+
+def test_a_job_installed_from_this_copy_reads_as_before(agents, slate):
+    install_plist(plistlib.dumps(launchd.plist_dict(PROJECT_ROOT)))
+    autorun_entry.touch_heartbeat(autorun.paths(slate).folder, at("2026-12-03T20:00Z"))
+    view = autorun_status.look(slate, at("2026-12-03T20:00Z"))
+    assert (view.state, view.text, view.folder) == ("on", "runs 6:30 PM ET", None)
 
 
 # --- the dry run ----------------------------------------------------------------------------

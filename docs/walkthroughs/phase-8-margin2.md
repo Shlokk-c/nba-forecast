@@ -110,6 +110,7 @@ From the published schedule and earlier results only:
   - a challenger chip and status: computing, ready, off or failed
   - a challenger card in Model health, on 2019-20 to 2023-24
   - the head-to-head and switch-rule lines in the prediction log
+    - *Changed in Dec 2026:* the same numbers now come with plain words: a bar toward the 500 shared games, what a Brier score is, each day left out because the two models saved more than 15 minutes apart (with which saved later and by how much), and the games only one model saved.
   - a note that playoff and Cup odds use the margin model, because margin2 has no spread of margins to simulate with
 - **After a manual switch,** the labels follow the roles: margin2 leads and margin becomes the challenger.
 

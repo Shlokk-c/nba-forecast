@@ -6,25 +6,39 @@ It only reads: the plist file, data/auto (the heartbeat, runs.jsonl, the run loc
 database, opened the way the check opens it (autorun.open_db). The dashboard's summary never
 calls launchctl. The command line also asks launchctl (launchd.job_state), which is quick.
 
-The dashboard row, by state (the colour in brackets):
-    runs 5:30 PM (plain) · due now (plain) · running since 5:30 PM (plain) · saved 5:31 PM · 3/3 (green)
-    retrying 5:45 PM (amber) · missed 1 of 3 (amber) · not saved: run nba update (red)
-    not saved: code not committed (red) · no check-in since 2:15 PM (red) · off (dim)
+The dashboard row, by state (the colour in brackets), its times in Eastern time like the rest of the page:
+    runs 6:30 PM ET (plain) · due now (plain) · running since 6:30 PM ET (plain) · saved 6:31 PM ET · 3/3 (green)
+    retrying 6:45 PM ET (amber) · missed 1 of 3 (amber) · saved 2:55 PM ET · 6/6 · margin2 4/6 (amber)
+    not saved: run nba update (red) · not saved: code not committed (red) · no check-in since 3:15 PM ET (red)
+    in another folder (plain) · off (dim)
+
+Each model's saves are counted. elo and the main model must save every game; the challenger
+(margin2) is shown next to them. On Dec 13, 2026 elo and margin saved 6 of 6 at 1:55 PM CST,
+but margin2 saved only 4, at 2:37 PM CST: 2 games had tipped by then, and its 4 came more than
+15 minutes after margin's, so the head-to-head leaves them out. That day reads amber.
+
+The job is one per Mac, whichever copy (checkout) of the project installed it. In a copy it
+doesn't run, the status names the copy it runs and says nothing needs doing here. It never
+suggests installing or removing the job there: either would act on that one job.
 """
 
+import plistlib
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from nbaforecast import autorun, autorun_entry, forecast, launchd
 from nbaforecast.config import PROJECT_ROOT, Config
 
-LAST_GAME_DAYS = 7     # `nba auto status` lists this many recent game days
+LAST_GAME_DAYS = 7               # `nba auto status` lists this many recent game days
+SLEPT = timedelta(minutes=5)     # a try that ended this much later than its own clock says slept on the way
 
 
 @dataclass
 class View:
     """The automatic update at a glance."""
-    state: str                       # 'off', 'on' or 'problem' (installed but not running checks)
+    state: str                       # 'off', 'on', 'problem' (installed but not running checks) or
+                                     # 'elsewhere' (it runs another copy of the project)
     level: str                       # 'plain', 'ok', 'warn', 'bad' or 'dim': the dashboard's colour
     text: str                        # a few words: the dashboard row
     line: str                        # one sentence: `nba status`, `nba today`
@@ -34,6 +48,27 @@ class View:
     missed: int = 0                  # today's games that tipped after install without them
     last_check: str | None = None    # the heartbeat
     problems: list[str] = field(default_factory=list)
+    folder: str | None = None        # the copy the job runs, when it isn't this one ('~/Projects/NBA Model')
+
+
+@dataclass(frozen=True)
+class Challenger:
+    """The challenger on day D (margin2; margin after a switch), next to elo and the main model.
+    lacking, tipped and apart count only games that tipped after the job was installed, as
+    missed games do: before that, no run of the job saved anything."""
+    model: str
+    main: str                        # the model the head-to-head compares it with
+    saved: int                       # D's games it saved
+    saved_at: datetime | None        # its newest save on D
+    lacking: int = 0                 # games elo and the main model saved and it didn't
+    tipped: int = 0                  # ...of which had tipped by its newest save
+    apart: int = 0                   # games it and the main model saved more than SAME_RUN_MINUTES apart,
+                                     # which the head-to-head leaves out
+    later: bool = True               # it saved those after the main model (the usual way round)
+
+    @property
+    def short(self) -> bool:
+        return bool(self.lacking or self.apart)
 
 
 @dataclass
@@ -47,6 +82,9 @@ class Today:
     tries: list
     saved_at: datetime | None
     code_skip: str                   # the git guard's reason, when it skipped D's latest due run
+    saves: list = field(default_factory=list)   # (model, D's games it saved, its newest save): elo, the main
+                                                # model, then the challenger unless it's turned off
+    challenger: Challenger | None = None        # None when it's turned off
 
 
 def summary(cfg: Config, now: datetime | None = None, job: launchd.JobState | None = None) -> dict:
@@ -59,12 +97,14 @@ def status_line(cfg: Config, now: datetime | None = None, job: launchd.JobState 
     view = look(cfg, now, job)
     if view.state == "off":
         return "Automatic update: off · turn on with nba auto install"
+    if view.state == "elsewhere":
+        return f"Automatic update: {view.line}"
     return f"Automatic update: {view.state} · {view.line}"
 
 
 def today_line(cfg: Config, now: datetime | None = None, job: launchd.JobState | None = None) -> str | None:
-    """`nba today`'s line, only when something needs a look (failing tries, missed games, no
-    check for 20 minutes, a job that isn't running): otherwise None."""
+    """`nba today`'s line, only when something needs a look (failing tries, missed games, a
+    challenger that fell short, no check for 20 minutes, a job that isn't running): otherwise None."""
     view = look(cfg, now, job)
     if view.state == "off" or view.level not in ("warn", "bad"):
         return None
@@ -76,6 +116,8 @@ def look(cfg: Config, now: datetime | None = None, job: launchd.JobState | None 
     job = job if job is not None else launchd.plist_state(PROJECT_ROOT)
     if not job.installed:
         return View("off", "dim", "off", "off")
+    if not job.points_here:
+        return elsewhere(job)
     if job.problem():
         return View("problem", "bad", "not running", job.problem(), problems=[job.problem()])
     p = autorun.paths(cfg)
@@ -89,15 +131,56 @@ def look(cfg: Config, now: datetime | None = None, job: launchd.JobState | None 
     return checked_in(view, p, records, now)
 
 
+# --- a job installed from another copy of the project -----------------------------------------
+
+def elsewhere(job: launchd.JobState) -> View:
+    """The installed job runs another copy of the project (a second checkout, say), so this
+    copy's database and records aren't the job's and nothing needs doing here. It is still a
+    problem when that copy can't run: its folder or its .venv/bin/python is gone, or the plist
+    can't be read. No line says to install or remove the job here: there is one job per Mac, so
+    either would act on the other copy's job (and a copy off main would have every run skipped)."""
+    folder = job_folder()
+    if folder is None:
+        return trouble("the installed job's plist doesn't name a copy of this project to run: reinstall it "
+                       "(nba auto install) from the copy that should run it")
+    shown = autorun_entry.tilde(str(folder))
+    if not folder.exists():
+        return trouble(f"the installed job runs the copy in {shown}, which is gone: reinstall it (nba auto install) "
+                       "from the copy that should run it", shown)
+    if not Path(launchd.program_arguments(folder)[0]).exists():
+        return trouble(f"the installed job runs the copy in {shown}, which has no .venv/bin/python: run uv sync "
+                       "there", shown)
+    line = f"the job runs the copy in {shown}, not this one; nothing needs doing here"
+    if job.loaded is False or job.disabled:   # what launchctl says (only the command line asks it)
+        line += " (but launchd isn't running it: nba auto status there says why)"
+        return View("elsewhere", "warn", "in another folder", line, problems=[line], folder=shown)
+    return View("elsewhere", "plain", "in another folder", line, folder=shown)
+
+
+def trouble(problem: str, folder: str | None = None) -> View:
+    return View("problem", "bad", "not running", problem, problems=[problem], folder=folder)
+
+
+def job_folder() -> Path | None:
+    """The copy of the project the installed job runs, read from its plist's ProgramArguments
+    ('<folder>/.venv/bin/python -m nbaforecast.autorun_entry run', as launchd.program_arguments
+    writes them), or None when the plist can't be read or runs anything else."""
+    try:
+        program = plistlib.loads(launchd.plist_path().read_bytes())["ProgramArguments"]
+        folder = Path(program[0]).parents[2]
+    except Exception:   # status must never fail on a plist it can't read
+        return None
+    return folder if program == launchd.program_arguments(folder) else None
+
+
+# --- today ----------------------------------------------------------------------------------
+
 def read_today(cfg: Config, records: list[dict], now: datetime) -> Today:
     day = forecast.eastern_today(now)
     conn = autorun.open_db(cfg.database)
     try:
         state = autorun.read_day(conn, cfg, day)
-        required = ",".join("?" for _ in state.required)
-        saved_at = conn.execute(f"SELECT MAX(p.locked_at_utc) FROM predictions p JOIN games g ON g.game_id = "
-                                f"p.game_id WHERE g.game_date = ? AND p.model IN ({required})",
-                                (day.isoformat(), *state.required)).fetchone()[0]
+        locks = read_locks(conn, day)
     finally:
         conn.close()
     installed = installed_at(records)   # with no install record, nothing counts as missed
@@ -105,8 +188,51 @@ def read_today(cfg: Config, records: list[dict], now: datetime) -> Today:
     missed = [g for g in state.games if g not in done and g.tip is not None and g.tip <= now
               and installed is not None and g.tip > installed]
     tries = autorun.read_tries(records, day)
-    return Today(day, state, autorun.open_games(state, now), len(done), len(missed), tries,
-                 autorun.parse_stamp(saved_at), code_skip(records, day, tries))
+    saved_at = max((t for model in state.required for t in locks.get(model, {}).values()), default=None)
+    challenger = challenger_on(cfg, state, locks, installed)
+    shown = dict.fromkeys([*state.required, *([challenger.model] if challenger else [])])
+    saves = [(m, len(locks.get(m, {})), max(locks.get(m, {}).values(), default=None)) for m in shown]
+    return Today(day, state, autorun.open_games(state, now), len(done), len(missed), tries, saved_at,
+                 code_skip(records, day, tries), saves, challenger)
+
+
+def read_locks(conn, day: date) -> dict[str, dict[str, datetime]]:
+    """When each model saved each of D's games: model -> game id -> lock time. D's games are
+    matched by game id, as autorun.read_day matches them."""
+    locks = {}
+    for game_id, model, locked in conn.execute("SELECT p.game_id, p.model, p.locked_at_utc FROM predictions p "
+                                               "JOIN games g ON g.game_id = p.game_id WHERE g.game_date = ?",
+                                               (day.isoformat(),)):
+        moment = autorun.parse_stamp(locked)
+        if moment is not None:
+            locks.setdefault(model, {})[game_id] = moment
+    return locks
+
+
+def challenger_name(cfg: Config) -> str | None:
+    """The model compared with the main one (margin2; margin after a switch), or None when it's
+    margin2 turned off in config.yaml: the owner's choice, never shown as falling short (the
+    rule of autorun.saved_warning)."""
+    model = forecast.challenger_model(cfg)
+    return None if model == forecast.CHALLENGER and not cfg.margin2.enabled else model
+
+
+def challenger_on(cfg: Config, state: autorun.DayState, locks: dict, installed: datetime | None) -> Challenger | None:
+    """The challenger's saves on D next to elo's and the main model's (None when it's turned off).
+    The 15-minute test is the head-to-head's (forecast.head_to_head), game by game."""
+    model = challenger_name(cfg)
+    if model is None:
+        return None
+    own, main = locks.get(model, {}), locks.get(cfg.main_model, {})
+    newest = max(own.values(), default=None)
+    counted = [g for g in state.games if set(state.required) <= g.models and g.tip is not None
+               and installed is not None and g.tip > installed]
+    lacking = [g for g in counted if model not in g.models]
+    tipped = [g for g in lacking if newest is not None and g.tip <= newest]
+    gaps = [own[g.game_id] - main[g.game_id] for g in counted if g.game_id in own and g.game_id in main]
+    apart = [gap for gap in gaps if abs(gap) > timedelta(minutes=forecast.SAME_RUN_MINUTES)]
+    later = max(apart, key=abs) > timedelta(0) if apart else True
+    return Challenger(model, cfg.main_model, len(own), newest, len(lacking), len(tipped), len(apart), later)
 
 
 def installed_at(records: list[dict]) -> datetime | None:
@@ -132,7 +258,7 @@ def code_skip(records: list[dict], day: date, tries: list) -> str:
 def judge(cfg: Config, t: Today, now: datetime, holder: dict | None) -> View:
     """The day's state, in the order that matters most: a run going on, no games, games still
     to save (stopped, blocked by the git guard, retrying, waiting for the window, due), missed
-    games, saved."""
+    games, saved (amber when the challenger fell short: after the others, so it never hides them)."""
     d = autorun.short_date(t.day)
     facts = dict(day=t.day.isoformat(), games=len(t.state.games), saved=t.saved, missed=t.missed)
     since = autorun.parse_stamp((holder or {}).get("since"))
@@ -148,10 +274,39 @@ def judge(cfg: Config, t: Today, now: datetime, holder: dict | None) -> View:
                     f"{d}: {t.saved} of {len(t.state.games)} games saved; {t.missed} tipped before they could be",
                     **facts)
     if t.saved and t.saved_at is not None:
-        return View("on", "ok", f"saved {clock(t.saved_at)} · {t.saved}/{len(t.state.games)}",
-                    f"{d}: {t.saved} of {len(t.state.games)} games saved at {autorun.local(t.saved_at)}", **facts)
+        games = len(t.state.games)
+        text = f"saved {clock(t.saved_at)} · {t.saved}/{games}"
+        line = f"{d}: {t.saved} of {games} games saved at {autorun.local(t.saved_at)}"
+        if t.challenger is not None and t.challenger.short:
+            return View("on", "warn", f"{text} · {challenger_text(t.challenger, games)}",
+                        line + challenger_line(t.challenger, games), **facts)
+        return View("on", "ok", text, line, **facts)
     return View("on", "plain", "nothing to save today",
                 f"{d}: {len(t.state.games)} game(s), all tipped before the job was installed", **facts)
+
+
+def challenger_text(ch: Challenger, games: int) -> str:
+    """The end of the dashboard row: 'margin2 4/6', or 'margin2 late' when it saved every game
+    but too long after the main model for the head-to-head."""
+    if ch.lacking:
+        return f"{ch.model} {ch.saved}/{games}"
+    return f"{ch.model if ch.later else ch.main} late"
+
+
+def challenger_line(ch: Challenger, games: int) -> str:
+    """'; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it saved), more than 15 min after
+    margin, so those 4 are left out of the head-to-head' (Dec 13, 2026)."""
+    line = (f"; {ch.model} saved {ch.saved} of {games} at {autorun.local(ch.saved_at)}" if ch.saved_at
+            else f"; {ch.model} saved none")
+    if ch.tipped:
+        line += f" ({ch.tipped} tipped before it saved)"
+    if ch.apart:
+        when = f"more than {forecast.SAME_RUN_MINUTES} min {'after' if ch.later else 'before'} {ch.main}"
+        if ch.apart == ch.saved:
+            line += f", {when}, so {'it is' if ch.apart == 1 else f'those {ch.apart} are'} left out of the head-to-head"
+        else:
+            line += f"; {ch.apart} of them {when}, so left out of the head-to-head"
+    return line
 
 
 def still_open(cfg: Config, t: Today, now: datetime, d: str, facts: dict) -> View:
@@ -207,8 +362,9 @@ def checked_in(view: View, p: autorun.AutoPaths, records: list[dict], now: datet
 
 
 def clock(moment: datetime) -> str:
-    """'5:30 PM', this Mac's time without the zone (the dashboard's row is narrow)."""
-    return moment.astimezone(autorun.LOCAL_ZONE).strftime("%-I:%M %p")
+    """'6:30 PM ET', for the dashboard's row: in Eastern time, like every other time on the page
+    (the tip-offs and the locked badges). The row's tooltip and the command line give this Mac's."""
+    return autorun.et(moment)
 
 
 # --- `nba auto status` ----------------------------------------------------------------------
@@ -218,6 +374,10 @@ def status_lines(cfg: Config, now: datetime | None = None, job: launchd.JobState
     now = now or forecast.utc_now()
     job = job if job is not None else launchd.job_state(PROJECT_ROOT)
     view = look(cfg, now, job)
+    if view.state == "elsewhere":   # this copy's database and records aren't the job's: nothing to list
+        return [f"Automatic update: {view.line}", f"nba auto status in {view.folder} shows the job's runs and saves"]
+    if job.installed and not job.points_here:   # nor when the copy it runs can't run, or its plist can't be read
+        return [f"Automatic update: {view.state} · {view.line}"]   # the problem, which says what fixes it
     p = autorun.paths(cfg)
     lines = [first_line(view, job, now)]
     try:
@@ -252,24 +412,40 @@ def first_line(view: View, job: launchd.JobState, now: datetime) -> str:
 
 
 def day_lines(cfg: Config, now: datetime, records: list[dict]) -> list[str]:
-    """Today's games, saves and tries, the next game day, and the last 7 game days."""
+    """Today's games, each model's saves and the tries, the next game day, and the last 7 game days."""
     today = read_today(cfg, records, now)
     lines = [f"Today, {autorun.day_text(today.day)} (ET): {autorun.games_text(today.state, now)}"]
     if today.saved_at is not None:
-        lines.append(f"  Saved: {today.saved} of {len(today.state.games)} at {autorun.local(today.saved_at)}"
+        lines.append(f"  Saved: {saves_text(today.saves, len(today.state.games))}"
                      + (f" · {today.missed} missed" if today.missed else ""))
     lines.append(f"  Tries: {tries_line(today.tries, cfg)}")
     conn = autorun.open_db(cfg.database)
     try:
         lines.append(next_day_line(conn, cfg, today.day, now))
-        lines.append("Last game days: " + recent_days(conn, cfg, today.day, installed_at(records)))
+        lines.append(recent_days(conn, cfg, today.day, installed_at(records)))
     finally:
         conn.close()
     return lines
 
 
+def saves_text(saves: list, games: int) -> str:
+    """'elo and margin 6 of 6 at 1:55 PM CST · margin2 4 of 6 at 2:37 PM CST': each model's saves
+    in the models' order, naming together the models that saved as many games, newest in the same
+    minute ('elo, margin and margin2 3 of 3 at 5:31 PM CST' on a normal day)."""
+    groups = {}
+    for model, count, newest in saves:
+        shown = f"{count} of {games}" + (f" at {autorun.local(newest)}" if newest else "")
+        groups.setdefault(shown, []).append(model)
+    return " · ".join(f"{names(models)} {shown}" for shown, models in groups.items())
+
+
+def names(models: list[str]) -> str:
+    """'elo', 'elo and margin', 'elo, margin and margin2'."""
+    return models[0] if len(models) == 1 else ", ".join(models[:-1]) + " and " + models[-1]
+
+
 def tries_line(tries: list, cfg: Config) -> str:
-    """'1 of 4 · 5:30 PM CST saved (8 requests, 112 s)'."""
+    """'1 of 4 · 5:30 PM CST lock saved (8 requests, 112 s)'."""
     if not tries:
         return f"none yet (at most {cfg.auto.tries_per_day} a day)"
     parts = []
@@ -278,10 +454,29 @@ def tries_line(tries: list, cfg: Config) -> str:
         if t.end.get("requests"):
             extra.append(f"{t.end['requests']} requests")
         if t.end.get("seconds"):
-            extra.append(f"{t.end['seconds']:.0f} s")
+            extra.append(work_text(t))
         shown = f"{autorun.local(t.started)} {t.kind} {t.outcome}" + (f" ({', '.join(extra)})" if extra else "")
         parts.append(shown + (f": {t.detail}" if t.detail and t.outcome not in autorun.FINE else ""))
     return f"{len(tries)} of {cfg.auto.tries_per_day} · " + " · ".join(parts)
+
+
+def work_text(t: autorun.Try) -> str:
+    """'112 s': how long the try ran by its own clock (time.monotonic), which stops while the Mac
+    sleeps. When its end came more than SLEPT later than that, the Mac slept during it: on Dec 13,
+    2026, '66 s of work over 1 h 8 min: the Mac slept' (started 1:29 PM CST, ended 2:37 PM CST)."""
+    seconds = t.end["seconds"]
+    ended = autorun.parse_stamp(t.end.get("at"))
+    if ended is None or ended - t.started - timedelta(seconds=seconds) <= SLEPT:
+        return f"{seconds:.0f} s"
+    return f"{seconds:.0f} s of work over {span_text(ended - t.started)}: the Mac slept"
+
+
+def span_text(span: timedelta) -> str:
+    """'68 min', '1 h 56 min' or '2 h', rounded down to the minute."""
+    total = autorun.minutes(span)
+    if total < 60:
+        return f"{total} min"
+    return f"{total // 60} h" + (f" {total % 60} min" if total % 60 else "")
 
 
 def next_day_line(conn, cfg: Config, day: date, now: datetime) -> str:
@@ -299,18 +494,27 @@ def next_day_line(conn, cfg: Config, day: date, now: datetime) -> str:
 
 
 def recent_days(conn, cfg: Config, day: date, installed: datetime | None) -> str:
-    """'Dec 3 3/3 · Dec 2 0/11 (before install)': games saved by every required model, per day."""
+    """'Last game days: Dec 13 6/6 (margin2 4/6) · Dec 12 7/8 · before install: Dec 10 0/13, Dec 8 0/2':
+    per game day, the games every required model saved, plus the challenger's count on a day it
+    saved fewer. The days before the job was installed come last, together."""
     required = autorun.required_models(cfg)
+    challenger = challenger_name(cfg)
     rows = conn.execute(f"""
         SELECT g.game_date, COUNT(*),
                SUM((SELECT COUNT(DISTINCT p.model) FROM predictions p WHERE p.game_id = g.game_id
-                    AND p.model IN ({",".join("?" for _ in required)})) = ?)
+                    AND p.model IN ({",".join("?" for _ in required)})) = ?),
+               SUM(EXISTS (SELECT 1 FROM predictions p WHERE p.game_id = g.game_id AND p.model = ?))
         FROM games g WHERE g.game_date < ? GROUP BY g.game_date ORDER BY g.game_date DESC LIMIT ?""",
-                        (*required, len(required), day.isoformat(), LAST_GAME_DAYS)).fetchall()
+                        (*required, len(required), challenger, day.isoformat(), LAST_GAME_DAYS)).fetchall()
     if not rows:
-        return "none"
+        return "Last game days: none"
     first = installed.astimezone(forecast.EASTERN).date() if installed else None
-    shown = [f"{autorun.short_date(date.fromisoformat(d))} {saved or 0}/{games}"
-             + (" (before install)" if first is None or date.fromisoformat(d) < first else "")
-             for d, games, saved in rows]
-    return " · ".join(shown)
+    after, before = [], []
+    for d, games, saved, theirs in rows:
+        shown = f"{autorun.short_date(date.fromisoformat(d))} {saved or 0}/{games}"
+        if challenger and (theirs or 0) < (saved or 0):
+            shown += f" ({challenger} {theirs or 0}/{games})"
+        (before if first is None or date.fromisoformat(d) < first else after).append(shown)
+    if not after:
+        return "Last game days (before install): " + " · ".join(before)
+    return "Last game days: " + " · ".join(after) + (" · before install: " + ", ".join(before) if before else "")

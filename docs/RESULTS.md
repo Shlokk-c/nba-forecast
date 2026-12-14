@@ -112,6 +112,10 @@ margin2 was built after the plan was finished, from a research round that used t
     - new ways to turn a margin into a win chance
     - retuning the strength rating (carry-over between seasons, team-specific home court)
     - discounting teams' 3-point and free-throw luck
+- **Tried and dropped offline, Dec 14, 2026** (pre-registered before any scoring; the live models didn't change; rows "offline 2026-12-13" in `reports/experiments.csv`). Each idea was added to margin2 as one new input. To be kept, it had to lower the tuning Brier by at least 0.0001, then beat margin2 on the validation seasons by more than chance:
+  - **Young players' share of each team's rotation minutes:** tuning Brier 0.000159 worse; validation 0.000008 worse.
+  - **A second, faster player rating** (365-day half-life, next to the 730-day one): tuning Brier 0.000016 worse; validation 0.000026 worse. The two ratings are about 99.6% correlated, so the second adds almost nothing.
+  - Two other ideas were not rerun because the November research had already tried them: margin's team strength as a margin2 input, and a wider win-chance spread early in the season.
 
 **How the switch is decided.** The rule agreed on Nov 29, 2026: margin2 replaces margin as `main_model` once both models have been locked on at least 500 of the same games and those games are graded, provided margin2's Brier on those shared games is lower. Otherwise margin2 stays the challenger, and the comparison is looked at again at the end of the season. The code reads it this way:
 

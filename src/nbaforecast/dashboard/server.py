@@ -17,9 +17,13 @@ nothing is reachable from outside this Mac.
     /api/health      validation backtest: scores, calibration, rolling Brier (model vs Elo vs home), the
                      main model's by default; ?model=margin or ?model=margin2 for either (margin2's is
                      computed apart too)
-    /api/log         the prediction log and its record, the challenger's record, and the head-to-head
+    /api/log         the prediction log and its record, the challenger's record, and the head-to-head,
+                     with the days it left out (both models saved, but in different runs)
     /api/playoffs    each team's odds to make the playoffs, reach each round, and win the title (margin model)
-    /api/cup         NBA Cup group standings, the knockout field, and each team's odds (margin model)
+    /api/cup         NBA Cup group standings, the knockout field, each team's odds (margin model), and the
+                     knockout games on the schedule with their scores once played. Once a knockout game is
+                     played, the odds are the ones from before the knockouts (odds_as_of): the simulator
+                     plays every knockout game itself, so it can't follow the real results
 
 Everything slow is computed once per state of the input tables: the cache key is a
 fingerprint of games, box scores, injury reports, arenas, team seasons and downloads
@@ -45,7 +49,10 @@ from nbaforecast.eval.backtest import backtest_margin, backtest_margin2, check_m
 from nbaforecast.features.build import build_from_db, inputs_fingerprint
 from nbaforecast.eval.calibration import MIN_GAMES_TO_PLOT
 from nbaforecast.eval.metrics import calibration_gap
+from nbaforecast.models import margin as margin_model
 from nbaforecast.seasons import season_label
+from nbaforecast.sim.cup import cup_setup, simulate_cup
+from nbaforecast.sim.season import conferences, take_snapshot
 
 STATIC = Path(__file__).with_name("static")
 ROLLING_GAMES = 500  # rolling Brier window: about five weeks of games
@@ -255,6 +262,13 @@ def _out(fc, g, side: str) -> list[dict]:
     return [{"name": n, "points": _round(v, 1)} for n, v in forecast.missing_players(fc, g, side)]
 
 
+def _reasons_side(g) -> str:
+    """The side a forecast's reasons are told from, for the cards' "Why BOS:": the favourite by
+    the sign of the forecast's own margin, as every model's reasons() decides it ("home" at 0).
+    margin2's favourite can differ from margin's, so each forecast says its own."""
+    return "home" if g.home_margin >= 0 else "away"
+
+
 def _provisional(fc, target: str | None) -> str:
     """forecast.provisional_note for margin2's forecasts of `target` ('' for any other model):
     a day after the next game day, read from Elo's forecasts (every stored game)."""
@@ -266,6 +280,13 @@ def _provisional(fc, target: str | None) -> str:
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    """The browser tab's icon, static/favicon.svg (index.html links it). Browsers also ask for /favicon.ico
+    on their own, and this answers that instead of a 404 in the server's log."""
+    return FileResponse(STATIC / "favicon.svg", media_type="image/svg+xml")
 
 
 @app.get("/api/status")
@@ -341,6 +362,7 @@ def tonight(date: str | None = None):
             "elo_home_prob": _round(elo_prob.get(g.game_id)),
             **_projected(g),
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
+            "reasons_side": _reasons_side(g),
             "status": g.status, "home_pts": _int(g.home_pts), "away_pts": _int(g.away_pts),
             "locked": g.game_id in saved, "locked_pick": saved.get(g.game_id),
             "out_home": _out(fc, g, "home"),
@@ -386,6 +408,7 @@ def challenger(date: str | None = None):
     out = [{"game_id": g.game_id, "home_prob": round(g.home_prob, 4), "home_margin": round(g.home_margin, 1),
             **_projected(g),
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
+            "reasons_side": _reasons_side(g),
             "out_home": _out(fc, g, "home"), "out_away": _out(fc, g, "away"),
             "locked": g.game_id in saved, "locked_pick": saved.get(g.game_id)}
            for g in games.itertuples()]
@@ -497,6 +520,51 @@ def warm_up():
     threading.Thread(target=run, daemon=True).start()
 
 
+def _apart_days(conn, model_a: str, model_b: str) -> list[dict]:
+    """The games both models saved, but more than forecast.SAME_RUN_MINUTES apart, which
+    forecast.head_to_head leaves out of the comparison (its `apart`), by day and by which model
+    saved later, newest day first: {date, games, later, earlier, min_seconds, max_seconds}, the
+    seconds being the shortest and the longest wait between the two saves that day.
+
+    The same pairs and the same test as head_to_head, so the games add up to its `apart`.
+    Example: on Dec 13, 2026 margin saved at 19:55:30 UTC and margin2 at 20:37:54, so that
+    day's 4 shared games were left out: {date: 2026-12-13, games: 4, later: margin2,
+    earlier: margin, min_seconds: 2544, max_seconds: 2544} (42 minutes 24 seconds)."""
+    pairs = pd.read_sql_query("""
+        SELECT a.game_date, a.locked_at_utc AS locked_a, b.locked_at_utc AS locked_b
+        FROM predictions a JOIN predictions b ON b.game_id = a.game_id AND b.model = ?
+        WHERE a.model = ?""", conn, params=(model_b, model_a))
+    if pairs.empty:
+        return []
+    stamp = lambda column: pd.to_datetime(pairs[column], utc=True, format="ISO8601")
+    between = stamp("locked_b") - stamp("locked_a")
+    pairs["seconds"] = between.abs().dt.total_seconds().round().astype(int)
+    pairs["later"] = [model_b if wait > pd.Timedelta(0) else model_a for wait in between]
+    apart = pairs[between.abs() > pd.Timedelta(minutes=forecast.SAME_RUN_MINUTES)]
+    days = [{"date": day, "games": len(rows), "later": later, "earlier": model_a if later == model_b else model_b,
+             "min_seconds": int(rows["seconds"].min()), "max_seconds": int(rows["seconds"].max())}
+            for (day, later), rows in apart.groupby(["game_date", "later"])]
+    return sorted(days, key=lambda d: d["date"], reverse=True)
+
+
+def _head_to_head(conn, main: str, other: str) -> dict:
+    """forecast.head_to_head as /api/log sends it, with `line` (head_to_head_line, as `nba log`
+    prints it), the days it left out (`apart_days`, _apart_days) and `same_run_minutes`. The two
+    are read in one read transaction, so a forecast saved in between can't make the days
+    disagree with the count."""
+    began = not conn.in_transaction
+    if began:
+        conn.execute("BEGIN")
+    try:
+        h2h = forecast.head_to_head(conn, main, other)
+        days = _apart_days(conn, main, other)
+    finally:
+        if began:
+            conn.rollback()   # it only read
+    return {**h2h, "line": forecast.head_to_head_line(h2h), "apart_days": days,
+            "same_run_minutes": forecast.SAME_RUN_MINUTES}
+
+
 @app.get("/api/log")
 def log(limit: int = 50):
     conn = _conn()
@@ -525,10 +593,9 @@ def log(limit: int = 50):
     summary = forecast.log_summary(entries) if not entries.empty else empty
     elo_summary = forecast.log_summary(elo_entries) if not elo_entries.empty else empty
     other_summary = forecast.log_summary(other_entries) if not other_entries.empty else empty
-    h2h = forecast.head_to_head(conn, main, other)
     return {"model": main, "summary": _clean(summary), "elo_summary": _clean(elo_summary),
             "challenger": {"model": other, "summary": _clean(other_summary)},
-            "head_to_head": _clean({**h2h, "line": forecast.head_to_head_line(h2h)}),
+            "head_to_head": _clean(_head_to_head(conn, main, other)),
             "rows": rows}
 
 
@@ -549,16 +616,59 @@ def playoffs():
     return _cached("playoffs", build)
 
 
+def _knockout_games(conn, season: int, teams: dict) -> list[dict]:
+    """The season's Cup knockout games on the schedule, played or not, in date order, each with
+    its round: a team's first knockout game is its quarterfinal (QF), the next its semifinal
+    (SF), then the final. Each side's points, and the winner, once the game is final."""
+    rows = conn.execute(
+        "SELECT game_id, game_date, cup_stage, status, home_team_id, away_team_id, home_pts, away_pts, "
+        "arena_name, arena_city, neutral_site FROM games WHERE season = ? AND cup_stage IN ('knockout', 'final') "
+        "ORDER BY game_date, tip_utc, game_id", (season,)).fetchall()
+    conf, seen, out = conferences(), set(), []
+    for game_id, day, stage, status, home, away, home_pts, away_pts, arena, city, neutral in rows:
+        played = status == "final" and home_pts is not None and away_pts is not None
+        side = lambda t, pts: {"id": int(t), "team": teams.get(t, {}).get("abbr", "?"),
+                               "name": teams.get(t, {}).get("name", "?"), "pts": int(pts) if played else None}
+        out.append({
+            "game_id": game_id, "round": "final" if stage == "final" else "SF" if {home, away} & seen else "QF",
+            "conference": None if stage == "final" else conf.get(home), "date": day, "arena": arena,
+            "city": city, "neutral": bool(neutral), "status": status,
+            "home": side(home, home_pts), "away": side(away, away_pts),
+            "winner": teams.get(home if home_pts > away_pts else away, {}).get("abbr", "?") if played else None,
+        })
+        seen |= {home, away}
+    return out
+
+
+def _cup_odds_before(cfg, features: pd.DataFrame, season: int, day: str):
+    """The Cup odds from when the knockouts began, on `day`: forecast.cup_odds's steps, with each
+    team's strength from its first game on or after that day (take_snapshot: for a team whose
+    quarterfinal came a day later, `day`'s results count too) and every knockout game still to
+    play (the Cup backtest's "knockouts start" snapshot). simulate_cup plays every knockout game
+    itself, so once one is played, these are the odds the page shows, said to be from then."""
+    fit = margin_model.run_margin(features, cfg.margin, (season, season)).fits[0]
+    setup = cup_setup(features, season, day, live=False, weights=fit.weights)
+    snap = take_snapshot(features, fit.weights, fit.sigma, season, day, cfg.elo.points_per_elo, live=False)
+    return simulate_cup(setup, snap, fit.margin_sigma, cfg.simulator.sims, tau=cfg.simulator.tau)
+
+
 @app.get("/api/cup")
 def cup():
     def build():
         cfg = load_config()
         conn = _conn()
-        out = forecast.cup_odds(conn, cfg, _features())
+        features = _features()
+        out = forecast.cup_odds(conn, cfg, features)
         if out is None:
             return {"available": False, "model": ODDS_MODEL}
         result, table, field = out
         teams = forecast.team_lookup(conn)
+        season = int(features["season"].max())   # the season cup_odds simulates
+        games = _knockout_games(conn, season, teams)
+        # Once a knockout game is played, the odds from the day the knockouts began.
+        odds_as_of = min(g["date"] for g in games) if any(g["winner"] for g in games) else None
+        if odds_as_of:
+            result = _cup_odds_before(cfg, features, season, odds_as_of)
         abbr = lambda t: teams.get(int(t), {}).get("abbr", "?")
         name = lambda t: teams.get(int(t), {}).get("name", "?")
         odds = {int(r.team_id): r for r in result.odds.itertuples()}
@@ -573,7 +683,12 @@ def cup():
         groups = [{"group": g, "teams": [{"place": int(r.place), "team": abbr(r.team_id), "wins": int(r.wins),
                                           "losses": int(r.losses), "diff": int(r.diff)} for r in rows.itertuples()]}
                   for g, rows in table.groupby("group")]
+        played, total = conn.execute("SELECT SUM(status = 'final'), COUNT(*) FROM games WHERE season = ? AND "
+                                     "cup_stage = 'group'", (season,)).fetchone()
         contenders = [dict(side(r.team_id), conference=r.conference) for r in result.odds.itertuples() if r.quarters > 0]
         return {"available": True, "sims": result.sims, "bracket": bracket, "groups": groups,
-                "contenders": sorted(contenders, key=lambda c: -c["champion"]), "model": ODDS_MODEL}
+                "group_games": {"played": played or 0, "total": total},
+                "contenders": sorted(contenders, key=lambda c: -c["champion"]), "model": ODDS_MODEL,
+                "knockouts": games, "odds_as_of": odds_as_of,
+                "over": any(g["round"] == "final" and g["winner"] for g in games)}
     return _cached("cup", build)
