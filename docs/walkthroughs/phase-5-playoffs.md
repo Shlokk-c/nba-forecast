@@ -2,12 +2,14 @@
 
 What got built, how it works, how it did on past seasons, and why there's no playoff-specific weighting.
 
+*The numbers in this walkthrough are from when Phase 5 was built (Nov 2026); [RESULTS.md](../RESULTS.md) has the current ones.*
+
 ## Try it
 
 ```bash
 uv run nba playoffs                    # odds for every team: playoffs, play-in, each round, title
 uv run nba playoffs --conference West
-uv run nba playoffs --backtest         # score the simulator on 2005-06 to 2023-24 (about a minute)
+uv run nba playoffs --backtest         # score the simulator on 2006-07 to 2023-24 (about a minute)
 uv run nba dashboard                   # the new "Playoff and title odds" section
 uv run pytest                          # 114 tests, no network needed
 ```
@@ -35,7 +37,7 @@ strength = 0.61 × adjusted rating + 0.54 × Elo (in points) + 0.07 × recent fo
 
 A game's predicted margin = home strength − away strength + home court (1.4 points now) + rest effects from the schedule.
 
-- **Example:** strengths +4.0 and +1.0, home court 1.5, visitor on a back-to-back (+1.7). The margin is 6.2, so with sigma 12.8 the home team wins **68%**.
+- **Example:** strengths +4.0 and +1.0, home court 1.5, visitor on a back-to-back (+1.7). The margin is 6.2, so with sigma 12.8 the home team wins **69%**.
 - **Injuries are left out of future games.** Today's report says nothing about February.
 
 **2. Uncertainty.** A rating measured in November is a guess. San Antonio rated +9 might really be +6 or +12.
@@ -68,9 +70,9 @@ This is the plan's stated simplification of the NBA's full tiebreaker list.
 
 ## How it did on past seasons (`nba playoffs --backtest`)
 
-For every season from 2005-06 to 2023-24, take a **December 1** snapshot (only games before then), simulate, and compare with what happened. A second snapshot on the day the play-in or playoffs start scores title odds with the regular season known.
+For every season from 2006-07 to 2023-24 (2005-06 only trains the model), take a **December 1** snapshot (only games before then), simulate, and compare with what happened. A second snapshot on the day the play-in or playoffs start scores title odds with the regular season known.
 
-**Strength uncertainty (tau)**, chosen on 2005-06 to 2018-19:
+**Strength uncertainty (tau)**, chosen on 2006-07 to 2018-19:
 
 | Tau (points) | Playoff-spot Brier, tune | Playoff-spot Brier, validation | Champion's Dec 1 odds, tune | Champion's Dec 1 odds, validation |
 |---|---|---|---|---|
@@ -102,7 +104,7 @@ The plan's idea: in the playoffs, rotations shorten and stars play more. So rate
 | Tuning seasons (831 games) | Brier 0.2125, 66.9% | Brier 0.2123, 66.1% |
 | Validation (421 games) | Brier 0.2285, 65.6% | Brier 0.2282, 62.2% |
 
-**It barely moves Brier and changes winners for the worse:** validation accuracy falls 3.4 points. Beta is also unstable from era to era (about 49 early, 124 later).
+**It barely moves Brier and changes winners for the worse:** validation accuracy falls from 65.6% to 62.2% (14 fewer right of 421). Beta is also unstable from era to era (an average of about 74 on the tuning seasons and 124 on validation).
 
 So the plan's v1 stands: no playoff-specific weighting. That's the "small samples" risk from the plan in action: an effect that looks real is mostly noise at about 80 playoff games a season. Results are in `reports/playoff_weighting.csv`.
 

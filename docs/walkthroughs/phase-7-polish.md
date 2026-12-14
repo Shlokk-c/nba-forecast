@@ -1,9 +1,11 @@
 # Phase 7 walkthrough: the final test, dashboard polish, and the README
 
+*The numbers in this walkthrough are from when Phase 7 was built (Nov 2026); [RESULTS.md](../RESULTS.md) has the current ones.*
+
 ## The final test
 
 The 2024-25 to 2026-27 seasons were locked from the start: `nba backtest` refused them without `--final-test`. Before running it:
-- **No backtest had touched them:** the experiment log showed zero runs reaching 2024 or later.
+- **No game-model backtest had touched them:** the experiment log showed zero runs reaching 2024 or later. (Phase 6's two Cup checks, which that log doesn't record, had used most of their regular-season games; see RESULTS note 3.)
 - **The model was frozen.** Phase 7 changed only the dashboard and docs.
 
 It was then run once:
@@ -23,7 +25,7 @@ It was then run once:
 - The 2024-25 champion Thunder had 26% on December 1.
 - The 2025-26 champion Knicks were a long shot at about 5%.
 
-One disclosure: the Phase 6 Cup backtest had already replayed the 2024 and 2025 Cups, about 130 test-season games, without changing anything. Details are in [docs/RESULTS.md](../RESULTS.md).
+Two disclosures. The Phase 6 Cup backtest had already replayed the 2024 and 2025 Cups (about 130 test-season games), and Phase 6's check on whether Cup games swing more had compared misses on 2,729 of the 2,924 test games; neither changed anything. And the 2025-26 games from Dec 23, 2025 (892 of them) had no injury reports. Details are in [docs/RESULTS.md](../RESULTS.md), notes 3 and 7.
 
 ## Dashboard polish
 - **B2B tags** under a team's name when it played the night before, as in the mockup.
@@ -35,7 +37,7 @@ One disclosure: the Phase 6 Cup backtest had already replayed the 2024 and 2025 
 
 ## README and docs
 - **README:** rewritten around the final results, with three screenshots captured by headless Chrome from the live dashboard (laptop, Cup and model health, phone).
-- **[docs/RESULTS.md](../RESULTS.md):** every result in one place, including everything tested and dropped, and five honest notes on how the numbers were made.
+- **[docs/RESULTS.md](../RESULTS.md):** every result in one place, including everything tested and dropped, and five honest notes on how the numbers were made (two were added later: margin2's in Phase 8, then the missing 2025-26 injury reports; note 3 also gained the Cup noise check).
 - **[BACKLOG.md](../../BACKLOG.md):** ideas for later:
   - counting Questionable players
   - altitude

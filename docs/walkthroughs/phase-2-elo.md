@@ -2,6 +2,8 @@
 
 What got built, how each piece works in plain English, what the numbers say, and how to check it yourself.
 
+*The numbers in this walkthrough are from when Phase 2 was built (Nov 2026); [RESULTS.md](../RESULTS.md) has the current ones.*
+
 ## Try it
 
 ```bash
@@ -35,7 +37,7 @@ These sit a little below the plan's "good Elo" estimate of 65–66%. That estima
 ### 1. `models/elo.py`: the ratings
 Every team starts at 1500. After each game the winner takes points from the loser.
 
-- **Example:** Boston (1650) hosts Charlotte (1450). The gap is 200, plus home court. With home court at 70 that's 270, so Boston wins 82.6% of the time, by about 9.6 points.
+- **Example:** Boston (1650) hosts Charlotte (1450). The gap is 200, plus home court. With home court at 70 that's 270, so Boston wins 82.6% of the time, by about 10 points (270 ÷ 26.8).
 - **Upsets move more points than expected wins.** If the 1450 team wins that game, it gains far more than Boston would have.
 - **Bigger wins count more, with diminishing returns.** Between even teams, a 1-point win counts 0.4×, a 10-point win 1×, a 20-point win 1.6×. A favorite's blowout counts less than an underdog's.
 - **Between seasons,** every rating moves a third of the way back to 1500, because rosters change.
@@ -53,7 +55,7 @@ A fixed home-court bonus tuned on the older seasons overrated every home team by
 - **What it learned:** about 90 Elo points in 2009, about 70 by 2018, and about 37 now (1.4 points of spread). It found the decline on its own.
 - **Effect on validation:** the calibration gap fell from 2.9% to 1.0% and Brier improved from 0.2236 to 0.2218. The tuning-season scores didn't change.
 - **A side effect:** with learning on, the starting value barely matters. In `reports/tuning/elo_grid.csv`, starting anywhere from 50 to 100 scores the same, because home court corrects itself within the first season.
-- **How it was chosen:** the tuning seasons can't tell fixed from learning apart (home court barely moved then), so I compared learning rates on the validation seasons. 0.5 and 1.0 scored the same; I kept 0.5, the gentler one. Every run is in `reports/experiments.csv`.
+- **How it was chosen:** the tuning seasons can't tell fixed from learning apart (home court barely moved then), so learning rates were compared on the validation seasons. 0.5 and 1.0 scored the same, and 0.5, the gentler one, was kept. Every run is in `reports/experiments.csv`.
 
 ### 3. `eval/`: the honest backtest
 - **`backtest.py`** replays all of history and scores the forecasts for the seasons being tested, against always-home and a coin flip.
@@ -61,7 +63,7 @@ A fixed home-court bonus tuned on the older seasons overrated every home team by
 - **The test seasons are locked.** `nba backtest --seasons 2019-2024` is refused, because 2024-25 to 2026-27 are the final test, run once at the end with `--final-test`. Nothing gets tuned against them by accident.
 - **`metrics.py`:** accuracy, Brier, log loss, spread error and calibration, each explained with an example in the code.
   - Example: 80% on a team that wins costs (0.8 − 1)² = 0.04 in Brier; if it loses, 0.64.
-- **Experiment log:** every backtest and tuning run appends a row to `reports/experiments.csv`, which is committed to GitHub, so no run can be quietly dropped.
+- **Experiment log:** every `nba backtest` run appends a row to `reports/experiments.csv`, and so does the result each `nba tune` and `nba inputs` run chose (their full tables are in `reports/`). The file is committed to GitHub, so no logged run can be quietly dropped.
   - The first exploratory settings search ran from a scratch script and wasn't logged. `nba tune` reproduces it, and its full grid is saved to `reports/tuning/elo_grid.csv`.
 - **`nba tune`** tries 144 combinations on 2005–2018 only. The top settings are within 0.0003 Brier of each other, so Elo isn't sensitive to exact values.
   - The rule was "lowest Brier wins": K 20, home court starting at 80, regression 0.33, and a spread of Elo gap ÷ 26.8 (fit to actual margins).
@@ -76,7 +78,7 @@ A fixed home-court bonus tuned on the older seasons overrated every home team by
 ### 5. `nba today` and the prediction log (`forecast.py`)
 - `nba today` shows each game's pick, win chance, spread, projected score (away–home) and the reasons, for example `OKC −8.6: +10.0 strength, −1.4 road`.
   - In Phase 2 the reasons are just team strength and home court. Rest, travel and injuries arrive in Phases 3–4.
-- **Locking:** forecasts for today's games that haven't tipped off are saved to the `predictions` table. Both `nba today` and `nba update` do this. Locked forecasts are insert-only and never edited.
+- **Locking:** forecasts for today's games that haven't tipped off are saved to the `predictions` table. Both `nba today` and `nba update` do this, except while the automatic update is on: then the job saves, `nba today` only shows, and `nba update` saves only inside the job's window or with `--save-now`. Locked forecasts are insert-only and never edited.
   - **Only today's games.** Tomorrow's forecast should include tonight's results, and a locked forecast can't be replaced.
   - **Only with fresh data.** If any game from the last three days still has no final score, nothing is locked and you're told to run `nba update`. Otherwise a forecast could be missing last night's results.
 - **First locks:** four games on Nov 28, 2026. ORL @ WAS had already tipped off when the first lock ran, so it was correctly left out.

@@ -103,6 +103,46 @@ function teamRow(team, prob, isFav, isHome, eloProb, gameId, side, challenger) {
     <div class="pct">${Math.round(prob * 100)}%</div></div>`;
 }
 
+// When a forecast was saved, in Eastern time like the tip-off times: '2026-11-28T23:20:25Z' is '6:20 PM'.
+const easternTime = iso => new Date(iso).toLocaleTimeString('en-US', {timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit'})
+  .replace(/\s+/g, ' ');
+
+// A forecast as the cards show it, from the favourite's side: 'HOU 72% · HOU −7.5'.
+function pickText(p, home, away) {
+  const fav = p.home_prob >= 0.5 ? home : away;
+  return `${fav.abbr} ${Math.round(Math.max(p.home_prob, 1 - p.home_prob) * 100)}% · ${fav.abbr} ${minus(p.home_margin)}`;
+}
+
+// The forecast this model saved before tip-off (the server's locked_pick), or null if it saved none.
+// A server started before locked_pick existed sends only `locked`: the numbers shown count as the saved ones.
+const savedPick = g => g.locked_pick !== undefined ? g.locked_pick
+  : g.locked ? {home_prob: g.home_prob, home_margin: g.home_margin, locked_at_utc: null} : null;
+
+function lockFoot(game, shown, saved, model) {
+  // The foot of a card, or of the challenger's fold-out (`model` names the challenger there): the forecast
+  // saved before tip-off (with its numbers when they differ from the ones drawn above), then, once the game
+  // is final, the saved forecast's grade. On the card that line starts with the score, and says "(not locked)"
+  // without a saved forecast; the fold-out's names the model instead and doesn't repeat the score.
+  // `game` has the teams, status and score.
+  const lines = [];
+  if (saved) {
+    const then = pickText(saved, game.home, game.away);
+    const when = saved.locked_at_utc ? `, ${easternTime(saved.locked_at_utc)}` : '';
+    // The saved pick never breaks across two lines on a phone.
+    const newer = then !== pickText(shown, game.home, game.away)
+      ? `: <span class="pick">${esc(then)}</span> · the numbers above are the latest forecast` : '';
+    lines.push(`<span class="lock">● ${model ? esc(model) + ' ' : ''}locked before tip-off${esc(when)}${newer}</span>`);
+  }
+  if (game.status === 'final') {
+    const grade = !saved ? `<span class="unlocked">${model ? esc(model) + ' saved no forecast' : '(not locked)'}</span>`
+      : (game.home_pts > game.away_pts) === (saved.home_prob >= 0.5) ? '<span class="res-w">✓ hit</span>'
+      : '<span class="res-l">✗ miss</span>';
+    lines.push(!model ? `<span class="final">Final ${esc(game.away.abbr)} ${game.away_pts}–${game.home_pts} ${esc(game.home.abbr)}</span>${grade}`
+      : saved ? `<span>${esc(model)}: ${grade}</span>` : grade);
+  }
+  return lines.map(line => `<div class="meta" style="border:0;padding-top:8px">${line}</div>`).join('');
+}
+
 let shownDate = null;
 
 function renderTonight(t) {
@@ -132,12 +172,6 @@ function renderTonight(t) {
     const favProb = homeFav ? g.home_prob : 1 - g.home_prob;
     const at = g.neutral ? 'neutral site' : (g.arena ?? '');
     const reasons = g.reasons.map(r => `<span class="${r.points >= 0 ? 'p' : 'n'}">${signed(r.points)} ${esc(r.label)}</span>`).join('');
-    let foot = g.locked ? '<span class="lock">● locked before tip-off</span>' : '';
-    if (g.status === 'final') {
-      const hit = (g.home_pts > g.away_pts) === homeFav;
-      foot = `<span class="final">Final ${esc(g.away.abbr)} ${g.away_pts}–${g.home_pts} ${esc(g.home.abbr)}</span>
-              <span class="${hit ? 'res-w' : 'res-l'}">${hit ? '✓ hit' : '✗ miss'}</span>`;
-    }
     const proj = g.proj_home == null ? '—' : `${g.proj_away}–${g.proj_home}`;
     return `<div class="game">
       <div class="gtop"><span>${esc(g.tip_et ?? '')}${at ? ' · ' + esc(at) : ''}</span><span>${gameTag(g, favProb)}</span></div>
@@ -148,7 +182,7 @@ function renderTonight(t) {
       <div class="why">${reasons}</div>
       ${injuryLine(g, g.out_away, g.out_home, outWord, true)}
       ${ch ? `<details class="chal" data-game="${esc(g.game_id)}"><summary>${esc(ch)}'s view <span class="chs">…</span></summary><div class="chb"></div></details>` : ''}
-      ${foot ? `<div class="meta" style="border:0;padding-top:8px">${foot}</div>` : ''}
+      ${lockFoot(g, g, savedPick(g))}
     </div>`;
   }).join('');
 }
@@ -190,8 +224,9 @@ function fillChallenger(c) {
     if (!g || !main) { d.querySelector('.chs').textContent = '—'; d.querySelector('.chb').innerHTML = notes; return; }
     const fav = g.home_prob >= 0.5 ? main.home : main.away;
     const best = Math.round(Math.max(g.home_prob, 1 - g.home_prob) * 100);
+    const saved = savedPick(g);   // the challenger's own forecast saved before tip-off
     d.querySelector('.chs').textContent = `${fav.abbr} ${best}% · ${minus(g.home_margin)}`
-      + (g.locked ? ' · locked' : '') + (c.provisional ? ' · provisional' : '');
+      + (saved ? ' · locked' : '') + (c.provisional ? ' · provisional' : '');
     const reasons = g.reasons.map(r => `<span class="${r.points >= 0 ? 'p' : 'n'}">${signed(r.points)} ${esc(r.label)}</span>`).join('');
     const proj = g.proj_home == null ? '—' : `${g.proj_away}–${g.proj_home}`;
     const lists = injuryLine(main, g.out_away, g.out_home, c.out_label || 'out', false);
@@ -199,7 +234,7 @@ function fillChallenger(c) {
     const provisional = c.provisional ? `<div class="note">${esc(c.provisional_note)}</div>` : '';
     const outNote = lists && c.out_note ? `<div class="note">${esc(c.out_note)}</div>` : '';
     d.querySelector('.chb').innerHTML = `<div class="meta"><span>Spread <b>${esc(fav.abbr)} ${minus(g.home_margin)}</b></span><span>Proj <b>${proj}</b></span></div>
-      <div class="why">${reasons}</div>${lists}${outNote}${provisional}`;
+      <div class="why">${reasons}</div>${lists}${outNote}${provisional}${lockFoot(main, g, saved, c.model)}`;
   });
   // The sidebar and chip read the state from /api/status, which may predate this answer.
   const known = lastStatus?.challenger;

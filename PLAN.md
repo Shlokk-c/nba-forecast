@@ -2,7 +2,7 @@
 
 Predicts NBA regular-season games, playoff series and NBA Cup games. Runs entirely on a Mac using free data. Planned for GitHub at `Shlokk-c/nba-forecast`.
 
-Status: **complete. All phases (0–7) done. Final test on 2024-25 to 2026-27: 67.4% accuracy, Brier 0.206 (Elo 66.7%, 0.210). See docs/RESULTS.md.**
+Status: **complete. All phases (0–7) done, then margin2 (Phase 8) and the automatic daily update. Final test on 2024-25 to 2026-27: 67.4% accuracy, Brier 0.206 (Elo 66.7%, 0.210). See docs/RESULTS.md.** This is the plan, with results added as each phase finished. Its estimates (request counts, Elo settings, file layout, example commands) were later replaced by what was built and measured; README and RESULTS have the current facts.
 
 ---
 
@@ -10,13 +10,13 @@ Status: **complete. All phases (0–7) done. Final test on 2024-25 to 2026-27: 6
 
 | Decision | Choice | Why |
 |---|---|---|
-| Main data source | `nba_api` (reads stats.nba.com) | Free and has everything we need. Basketball-Reference's terms ban using its data for prediction models. |
+| Main data source | `nba_api` (reads stats.nba.com) | Free and has everything the project needs. Basketball-Reference's terms ban using its data for prediction models. |
 | Storage | One SQLite file, `data/nba.sqlite` | Built into Python, a single file, and you can open it with any SQLite viewer. |
 | First model | Elo | Simple, hard to get wrong, and the standard benchmark. |
 | Second model | Ridge regression on a predicted point margin | Each input gets one readable number of points (for example, "back-to-back = −1.8"). |
 | History | 2004-05 season to today | About 22 seasons; covers today's style of play after the 2004 rule changes. |
 | Interface | Command-line tool plus a dark, "mission control" style dashboard that opens in a browser tab | You see the model at a glance; the dashboard grows a page per phase (see section 6). |
-| Commits | Your git identity only, with no co-author line | Your repo, your work. |
+| Commits | Your git identity only, with no co-author line | Your repo. The README's "How it was built" credits Claude Code. |
 | Raw data on GitHub | Never (`data/` is gitignored) | Respects NBA.com terms and keeps the repo small. |
 
 ---
@@ -25,27 +25,27 @@ Status: **complete. All phases (0–7) done. Final test on 2024-25 to 2026-27: 6
 
 ### Sources
 
-| Source | What it gives us | Rules we follow |
+| Source | What it gives | Rules followed |
 |---|---|---|
-| **`nba_api`** | Results, team and player box scores, schedule, today's scoreboard, PIE (the NBA's own player impact stat) | No published rate limit. We send at most one request every 1–2 seconds, back off on errors, and save every raw response so nothing is downloaded twice. Personal, non-commercial use only. |
+| **`nba_api`** | Results, team and player box scores, schedule, today's scoreboard, PIE (the NBA's own player impact stat) | No published rate limit. At most one request every 1–2 seconds, a back-off on errors, and every raw response saved so nothing is downloaded twice. Personal, non-commercial use only. |
 | **NBA official injury report** (PDFs) | Each player's status for each game: Out, Doubtful, Questionable, Probable | Public. *Phase 4:* the archive reaches back to the 2018-19 season; every report since 2019-20 is fetched (one request per 1.5 s) and saved. |
-| **Arena table** (a CSV we write by hand) | Latitude, longitude and time zone for 30 arenas plus Hinkle Fieldhouse | Plain facts, about 31 rows. |
+| **Arena table** (a hand-written CSV) | Latitude, longitude and time zone for 30 arenas plus Hinkle Fieldhouse | Plain facts, about 31 rows. |
 | **Vegas lines** (benchmark only) | Closing spread and moneyline | *Phase 4:* no free, terms-clean history (Kaggle needs your account and was mostly scraped; clean sources are paid). Fallback: `nba odds FILE.csv` imports a file you download yourself. Optional: The Odds API's free tier for logging lines from now on. |
 | **Basketball-Reference** | Manual sanity checks in a browser only | Never scraped and never used as model input. |
 
 **Why downloading history is cheap:** one request returns every team's box score for a season, and one more returns every player's. All 22 seasons take about 45 requests.
 
-### What we store
+### What is stored
 
 - **`games`:** date, home and away teams, scores, and game type (regular season, play-in, playoffs, Cup group, Cup knockout, Cup final), plus whether it was at a neutral site.
-- **`team_box`:** per-game shooting, rebounds, turnovers and free throws. We compute possessions, offensive and defensive rating, pace and the four factors ourselves. Example: 118 points on 98 possessions is an offensive rating of 120.4.
+- **`team_box`:** per-game shooting, rebounds, turnovers and free throws. Possessions, offensive and defensive rating, pace and the four factors are computed from them. Example: 118 points on 98 possessions is an offensive rating of 120.4.
 - **`player_box`:** minutes and PIE for each player in each game.
 - **`schedule`:** future games.
 - **`injuries`:** player, game and status, with the time the report was published.
 - **`arenas`:** location and time zone.
 - **`franchises`:** maps old team names to current ones (Seattle → OKC, New Jersey → Brooklyn, New Orleans Hornets → Pelicans, Bobcats → Hornets).
 - **`predictions`:** append-only; every prediction is saved before tip-off.
-- **`odds`:** Vegas lines, if we get them.
+- **`odds`:** Vegas lines, if available.
 
 ### Keeping it updated
 
@@ -96,7 +96,7 @@ Predict the final score margin from a few readable inputs. Each input is kept on
 4. **Recent form:** last-10-game net rating compared with the season figure.
 5. **Rest:** days off, plus a back-to-back flag for each team.
 6. **Travel:** miles flown and time zones crossed. Example: Miami → Portland is about 2,700 miles and 3 time zones.
-7. **Injuries:** expected minutes × PIE for each missing player, which estimates how many points of strength the team loses. *Phase 4 result:* validation Brier 0.2209 → 0.2189 using the pre-game report; hindsight would have claimed 0.2182, overstating the gain by about a quarter. See `docs/walkthroughs/phase-4-injuries.md`.
+7. **Injuries:** expected minutes × PIE for each missing player, which estimates how many points of strength the team loses. *Phase 4 result:* validation Brier 0.2209 → 0.2189 using the pre-game report; hindsight would have claimed 0.2182, overstating the gain by about a third (about a quarter of the gain it shows isn't real). See `docs/walkthroughs/phase-4-injuries.md`.
 8. **Elo gap.**
 
 **From margin to win probability:** NBA games miss their expected margin by about 12.5 points (one standard deviation), so `P(win) = NormalCDF(predicted margin / 12.5)`.
@@ -142,7 +142,7 @@ Each game gets a win probability, a spread, a predicted score, and the top reaso
 **How the model handles it:**
 - **It simulates margins, not just winners.** Point differential is the second tiebreaker, and it often decides the wild card. Each game's margin is drawn as predicted margin + random noise.
 - **Overtime falls out naturally.** A simulated margin that rounds to 0 means overtime: a winner is picked and 0 differential is recorded.
-- **Running up the score:** Phase 6 tests whether Cup margins vary more than normal games, and widens the noise if they do. *Phase 6 result:* they don't (spread ratio 0.92, 95% range 0.83–1.01), so no widening. Computed knockout fields match the real ones for 2023–2026. See `docs/walkthroughs/phase-6-cup.md`.
+- **Running up the score:** Phase 6 tests whether Cup margins vary more than normal games, and widens the noise if they do. *Phase 6 result:* they don't (spread ratio 0.92, 95% range 0.83–1.01, measured on 2023-24 to 2026-27, mostly test-season games; see RESULTS note 3), so no widening. Computed knockout fields match the real ones for 2023–2026. See `docs/walkthroughs/phase-6-cup.md`.
 - **Final venue:** the final gets no home court, except that the Pacers would get partial home court at Hinkle.
 - **Live updates:** completed group games are kept as real results, and only the remaining games are simulated.
 
@@ -174,7 +174,7 @@ Each game gets a win probability, a spread, a predicted score, and the top reaso
 |---|---|---|
 | Home team | ~55–58% | — |
 | Good Elo | ~65–66% | ~0.21 |
-| Good stats model (our goal) | ~66–68% | ~0.205 |
+| Good stats model (the goal) | ~66–68% | ~0.205 |
 | Vegas closing line | ~68–70% | ~0.20 |
 
 Beating Vegas is very unlikely. Success means clearly beating Elo, getting close to Vegas, and being well calibrated.
@@ -191,7 +191,7 @@ Beating Vegas is very unlikely. Success means clearly beating Elo, getting close
 | `nba today` | Tonight's games: probabilities, spreads and the top reasons (for example, "DEN −4.5: +3.1 strength, +2.4 home, −1.0 back-to-back") |
 | `nba playoffs` | Odds for each team to reach each round and win the title |
 | `nba cup` | Group, knockout and Cup-win odds |
-| `nba backtest --model elo --seasons 2015-2026` | Metrics plus a calibration chart, saved to `reports/` |
+| `nba backtest --model elo --seasons 2015-2023` | Metrics plus a calibration chart, saved to `reports/` (2024 on are the locked test seasons) |
 | `nba log` | Rolling accuracy and Brier score of live predictions |
 
 - **Prediction log:** saved before tip-off, never edited. Results are joined in afterward. It is a second honest test alongside the backtest.
@@ -267,13 +267,13 @@ Every phase ends with something you can run, tests passing, and a plain-English 
 
 **Total:** about 6.5–9.5 weeks part-time, or about 9–15 hours of Claude's working time over 2–4 days if you review each phase the same day. Your reviews set the pace.
 
-**Bonus:** a quick Elo-only pick for Cup knockout games (Dec 4–11) is possible right after Phase 2, if we get that far in time.
+**Bonus:** a quick Elo-only pick for Cup knockout games (Dec 4–11) is possible right after Phase 2, if there's time.
 
 ---
 
-## 9. Risks and how we handle them
+## 9. Risks and how they're handled
 
-| Risk | What it looks like | How we handle it |
+| Risk | What it looks like | How it's handled |
 |---|---|---|
 | **Peeking at future results** | The backtest looks too good | The no-peeking rule (section 2): input date checks, day-by-day refits, the shuffle-the-future test, the too-good warning |
 | **stats.nba.com problems** | Timeouts, blocks, changed data format | Raw response cache, slow requests, locked package version; if blocked, resume tomorrow from the cache |
@@ -292,10 +292,12 @@ Every phase ends with something you can run, tests passing, and a plain-English 
 
 1. **Repo name:** `nba-forecast`. This folder can stay named "NBA Model" locally.
 2. **Odds API key:** skipped unless you want to sign up for one.
-3. **Your old NBA model:** if you point me to it, I'll confirm where its peeking bug is and measure how much it inflated the results. That's a real before-and-after for your obstacle story. It's optional and separate from this build.
+3. **Your old NBA model:** if you share it, its peeking bug can be confirmed and its effect on the results measured. That's a real before-and-after for your obstacle story. It's optional and separate from this build.
 
 ---
 
 ## After the plan
 
 A challenger game model, margin2, was added after Phase 7. It is locked next to the margin model and replaces it only under the agreed switch rule, judged in the live prediction log. See `docs/walkthroughs/phase-8-margin2.md`.
+
+An automatic daily update (macOS launchd) came next. It runs what `nba update` does about an hour before the first tip, under the same lock rule. See `docs/walkthroughs/automatic-update.md`.

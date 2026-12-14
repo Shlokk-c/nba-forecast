@@ -130,7 +130,10 @@ def server_answers(day):
                   "notes": [], "games": [{"game_id": g["game_id"], "home_prob": 0.55, "home_margin": 1.2,
                                           "proj_home": 111, "proj_away": 110,
                                           "reasons": [{"label": "players", "points": 1.2}],
-                                          "out_home": [], "out_away": [], "locked": True} for g in tonight["games"]]}
+                                          "out_home": [], "out_away": [], "locked": True,
+                                          "locked_pick": {"home_prob": 0.55, "home_margin": 1.2,
+                                                          "locked_at_utc": f"{tonight['date']}T12:00:41Z"}}
+                                         for g in tonight["games"]]}
     challenger_health = {**copy.deepcopy(main_health), "model": "margin2", "role": "challenger",
                          "label": "margin2 (challenger), validation 2022-23 to 2023-24"}
     challenger_health["summary"]["margin2"] = challenger_health["summary"].pop("margin")
@@ -163,6 +166,8 @@ def old_server(answers):
         old["/api/status"]["body"].pop(key)
     for key in ("challenger", "out_label", "provisional", "provisional_note"):
         old["/api/tonight"]["body"].pop(key)
+    for game in old["/api/tonight"]["body"]["games"]:
+        game.pop("locked_pick")
     for key in ("challenger", "head_to_head"):
         old["/api/log"]["body"].pop(key)
     for row in old["/api/log"]["body"]["rows"]:
@@ -238,6 +243,52 @@ def automatic_update(**row):
     return build
 
 
+SAVED_AT = "2026-11-28T23:20:25Z"   # when Nov 28, 2026's margin forecasts were saved: 6:20 PM ET
+
+
+def locked_earlier(answers):
+    """A day whose saved forecasts differ from the newest ones, like Nov 28, 2026 in the README's
+    screenshot (saved before the injury input was added). The cards show the newest numbers; the
+    saved ones (locked_pick) differ for some games:
+        0  PHI @ HOU, final 93-131: newest HOU 82%, saved HOU 72% and 7.5 (Houston's real saved row,
+           0.7208 and 7.548, rounded as the server sends it)
+        1  final, the home team won: the newest pick (home) would be a hit, but the saved pick was the away team
+        2  final, nothing saved
+        3  not played yet, nothing saved
+        4  not played yet, saved with the numbers shown, at 6:30 PM in daylight time
+    margin2's own saved forecasts, for its fold-outs: game 0 the same as its newest, game 1 the away
+    team, game 2 none."""
+    routes = copy.deepcopy(answers)
+    games = routes["/api/tonight"]["body"]["games"]
+    saved = lambda prob, margin, at=SAVED_AT: {"home_prob": prob, "home_margin": margin, "locked_at_utc": at}
+    games[0]["home"].update(abbr="HOU", name="Houston Rockets")
+    games[0]["away"].update(abbr="PHI", name="Philadelphia 76ers")
+    games[0].update(status="final", home_pts=131, away_pts=93, home_prob=0.82, home_margin=11.9,
+                    locked_pick=saved(0.7208, 7.5))
+    games[1].update(status="final", home_pts=110, away_pts=104, home_prob=0.6, home_margin=2.0,
+                    locked_pick=saved(0.4, -1.5))
+    games[2].update(status="final", home_pts=99, away_pts=101, locked_pick=None)
+    games[3].update(locked_pick=None)
+    games[4].update(locked_pick=saved(games[4]["home_prob"], games[4]["home_margin"], "2026-10-21T22:30:00Z"))
+    for g in games:
+        g["locked"] = g["locked_pick"] is not None
+    views = routes[challenger_url(routes)]["body"]["games"]
+    views[0]["locked_pick"] = saved(0.55, 1.2, "2026-11-28T23:20:58Z")
+    views[1]["locked_pick"] = saved(0.45, -0.8, "2026-11-28T23:20:58Z")
+    views[2]["locked_pick"] = None
+    for g in views:
+        g["locked"] = g["locked_pick"] is not None
+    return routes
+
+
+def before_locked_pick(answers):
+    """The same day from a dashboard started before locked_pick existed: it says only whether each game was locked."""
+    routes = locked_earlier(answers)
+    for g in routes["/api/tonight"]["body"]["games"] + routes[challenger_url(routes)]["body"]["games"]:
+        g.pop("locked_pick")
+    return routes
+
+
 AUTO_SAVED = {"state": "on", "level": "ok", "text": "saved 5:31 PM · 5/5", "line": "Jan 8: 5 of 5 games saved at 5:31 PM CST"}
 AUTO_FAILED = {"state": "on", "level": "bad", "text": "not saved: run nba update",
                "line": "Jan 8: 5 game(s) not saved, and no more automatic tries today: run nba update before 6:30 PM CST"}
@@ -247,6 +298,7 @@ SCENARIOS = {"as served": copy.deepcopy, "challenger failed": challenger_failed,
              "provisional": provisional, "log 500": log_500, "playoff order": playoff_order,
              "auto saved": automatic_update(**AUTO_SAVED), "auto failed": automatic_update(**AUTO_FAILED),
              "auto unknown": automatic_update(state="unknown"),
+             "locked earlier": locked_earlier, "before locked_pick": before_locked_pick,
              **{f"broken {s}": broken(s) for s in BROKEN}}
 
 
@@ -423,3 +475,75 @@ def test_a_day_the_automatic_update_failed_gets_a_red_chip(drawn):
 def test_a_server_without_the_automatic_update_shows_no_row(drawn):
     _, page = drawn["old server"]
     assert page["errors"] == [] and "auto update" not in page["html"]["sys"] + page["html"]["chips"]
+
+
+# --- the forecast saved before tip-off: the badge and the grade ----------------------------------
+
+def cards(page, routes) -> list[str]:
+    """Each card's HTML, in the order the games were sent."""
+    drawn = page["html"]["games"].split('<div class="game">')[1:]
+    assert len(drawn) == len(routes["/api/tonight"]["body"]["games"])
+    return drawn
+
+
+def test_the_badge_says_when_the_forecast_was_saved_and_what_it_said(drawn):
+    routes, page = drawn["locked earlier"]
+    assert page["errors"] == [] and page["logged"] == []
+    houston, *_, same = cards(page, routes)
+    # Saved at 23:20:25 UTC (6:20 PM ET) with other numbers than the newest ones above (kept on one line).
+    assert ('<span class="lock">● locked before tip-off, 6:20 PM: <span class="pick">HOU 72% · HOU −7.5</span> · the numbers '
+            'above are the latest forecast</span>') in houston
+    assert '<div class="pct">82%</div>' in houston and "Spread <b>HOU −11.9</b>" in houston   # the newest stay above
+    # Saved with the numbers shown: only the time (22:30 UTC in October is 6:30 PM daylight time).
+    assert '<span class="lock">● locked before tip-off, 6:30 PM</span>' in same
+    # As served: saved at noon UTC on Feb 15, 2024 (7:00 AM ET), from the same data as the cards.
+    routes, page = drawn["as served"]
+    assert all('<span class="lock">● locked before tip-off, 7:00 AM</span>' in card for card in cards(page, routes))
+
+
+def test_finished_games_are_graded_on_the_saved_forecast(drawn):
+    routes, page = drawn["locked earlier"]
+    houston, flipped, unsaved, upcoming, same = cards(page, routes)
+    assert 'Final PHI 93–131 HOU</span><span class="res-w">✓ hit</span>' in houston
+    # The newest pick, the home team, won; the saved pick was the away team: a miss.
+    away = routes["/api/tonight"]["body"]["games"][1]["away"]["abbr"]
+    assert (f'● locked before tip-off, 6:20 PM: <span class="pick">{away} 60% · {away} −1.5</span> · the numbers above are '
+            'the latest forecast') in flipped
+    assert '<span class="res-l">✗ miss</span>' in flipped and "✓ hit" not in flipped
+    # Nothing saved: "(not locked)" and no grade; and nothing at all before the game is played.
+    assert '<span class="unlocked">(not locked)</span>' in unsaved
+    assert not any(mark in unsaved for mark in ("✓ hit", "✗ miss", "● locked"))
+    assert not any(mark in upcoming for mark in ("Final", "(not locked)", "● locked"))
+    assert "Final" not in same and "(not locked)" not in same
+
+
+def test_margin2s_fold_out_shows_and_grades_its_own_saved_forecast(drawn):
+    routes, page = drawn["locked earlier"]
+    games = routes["/api/tonight"]["body"]["games"]
+    first, flipped, unsaved = (page["parts"][f"chal {g['game_id']}"] for g in games[:3])
+    assert first["chs"] == "HOU 55% · −1.2 · locked"
+    # Its lines name margin2, so they can't be taken for the card's, and the final score isn't repeated.
+    assert '<span class="lock">● margin2 locked before tip-off, 6:20 PM</span>' in first["chb"]
+    assert '<span>margin2: <span class="res-w">✓ hit</span></span>' in first["chb"] and "Final" not in first["chb"]
+    # margin2 saved the away team (the main model saved the away team too, but with its own numbers).
+    away = games[1]["away"]["abbr"]
+    assert (f'● margin2 locked before tip-off, 6:20 PM: <span class="pick">{away} 55% · {away} −0.8</span> · the numbers '
+            'above are the latest forecast') in flipped["chb"]
+    assert '<span>margin2: <span class="res-l">✗ miss</span></span>' in flipped["chb"] and "✓ hit" not in flipped["chb"]
+    assert unsaved["chs"] == f"{games[2]['home']['abbr']} 55% · −1.2"
+    assert '<span class="unlocked">margin2 saved no forecast</span>' in unsaved["chb"]
+    assert not any(mark in unsaved["chb"] for mark in ("✓ hit", "✗ miss", "locked before", "(not locked)", "Final"))
+    _, page = drawn["as served"]
+    views = [p for key, p in page["parts"].items() if key.startswith("chal ")]
+    assert views and all('<span class="lock">● margin2 locked before tip-off, 7:00 AM</span>' in v["chb"] for v in views)
+
+
+def test_a_server_without_saved_forecasts_still_shows_which_games_were_locked(drawn):
+    # Started before locked_pick existed: the badge has no time, and an unlocked final game isn't graded.
+    routes, page = drawn["before locked_pick"]
+    assert page["errors"] == [] and page["logged"] == []
+    houston, _, unsaved, *_ = cards(page, routes)
+    assert '<span class="lock">● locked before tip-off</span>' in houston and "✓ hit" in houston
+    assert '<span class="unlocked">(not locked)</span>' in unsaved and "✗ miss" not in unsaved
+    views = [p for key, p in page["parts"].items() if key.startswith("chal ")]
+    assert views and all(not v["removed"] for v in views)

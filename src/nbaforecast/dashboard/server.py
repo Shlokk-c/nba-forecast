@@ -7,8 +7,10 @@ nothing is reachable from outside this Mac.
     /api/status      data freshness, games stored, no-peeking checks, the shown model's settings,
                      the challenger's state (read from the cache, never waiting for it), and the
                      automatic update's state (autorun_status.summary; it never calls launchctl)
-    /api/tonight     today's games (or the next day with games) with the main model's forecasts and reasons
-    /api/challenger  the challenger's forecasts for one day: margin2 (margin if main_model is margin2).
+    /api/tonight     today's games (or the next day with games) with the main model's forecasts and reasons,
+                     and the forecast it saved before tip-off for each game (locked_pick, null if none)
+    /api/challenger  the challenger's forecasts for one day: margin2 (margin if main_model is margin2),
+                     with its own saved forecasts (locked_pick).
                      margin2 is computed apart, about a minute the first time, so nothing else waits for it.
                      margin2's forecasts of a day after the next game day are flagged provisional (both
                      endpoints, whichever role margin2 has)
@@ -238,6 +240,16 @@ def _slate_date(predictions: pd.DataFrame, date: str | None):
     return target, games
 
 
+def _saved_picks(conn, day: str | None, model: str) -> dict[str, dict]:
+    """`model`'s forecasts saved before tip-off for `day`'s games, by game id: {home_prob,
+    home_margin, locked_at_utc}, rounded like the newest numbers the cards show. It only reads
+    the prediction log: the cards grade a finished game on this pick, not on the newest one."""
+    rows = conn.execute("SELECT game_id, home_prob, home_margin, locked_at_utc FROM predictions "
+                        "WHERE game_date = ? AND model = ?", (day, model))
+    return {game_id: {"home_prob": round(prob, 4), "home_margin": round(margin, 1), "locked_at_utc": at}
+            for game_id, prob, margin, at in rows}
+
+
 def _out(fc, g, side: str) -> list[dict]:
     """A team's listed missing players with this forecast's points for each (per game for margin2)."""
     return [{"name": n, "points": _round(v, 1)} for n, v in forecast.missing_players(fc, g, side)]
@@ -309,8 +321,7 @@ def tonight(date: str | None = None):
     teams = forecast.team_lookup(conn)
     ids = list(games["game_id"])
     arenas = dict(conn.execute(f"SELECT game_id, arena_name FROM games WHERE game_id IN ({','.join('?' * len(ids))})", ids)) if ids else {}
-    locked = {r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE game_date = ? AND model = ?",
-                                          (target, fc.model))}
+    saved = _saved_picks(conn, target, fc.model)
 
     out = []
     for g in games.itertuples():
@@ -331,7 +342,7 @@ def tonight(date: str | None = None):
             **_projected(g),
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
             "status": g.status, "home_pts": _int(g.home_pts), "away_pts": _int(g.away_pts),
-            "locked": g.game_id in locked,
+            "locked": g.game_id in saved, "locked_pick": saved.get(g.game_id),
             "out_home": _out(fc, g, "home"),
             "out_away": _out(fc, g, "away"),
             "tip_passed": isinstance(g.tip_utc, str) and g.tip_utc <= forecast.utc_stamp(forecast.utc_now()),
@@ -353,6 +364,7 @@ def tonight(date: str | None = None):
 def challenger(date: str | None = None):
     """The challenger's forecasts for `date` (default: as /api/tonight picks it), for the
     game cards: its chance, margin, projected score, top reasons and listed missing players,
+    the forecast it saved before tip-off (locked_pick, null if none),
     `notes` (games it left out for a missing input), and `provisional` with its one-line
     `provisional_note` (margin2's forecasts of a day after the next game day). margin2 takes
     about a minute the first time after new data; {available: false, reason} when it's off or
@@ -370,12 +382,12 @@ def challenger(date: str | None = None):
         return {"available": False, "model": name, "reason": why, "date": date, "games": [], "notes": []}
     conn = _conn()
     target, games = _slate_date(fc.predictions, date)
-    locked = {r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE game_date = ? AND model = ?",
-                                          (target, name))}
+    saved = _saved_picks(conn, target, name)
     out = [{"game_id": g.game_id, "home_prob": round(g.home_prob, 4), "home_margin": round(g.home_margin, 1),
             **_projected(g),
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
-            "out_home": _out(fc, g, "home"), "out_away": _out(fc, g, "away"), "locked": g.game_id in locked}
+            "out_home": _out(fc, g, "home"), "out_away": _out(fc, g, "away"),
+            "locked": g.game_id in saved, "locked_pick": saved.get(g.game_id)}
            for g in games.itertuples()]
     margin2 = name == forecast.CHALLENGER
     note = _provisional(fc, target)

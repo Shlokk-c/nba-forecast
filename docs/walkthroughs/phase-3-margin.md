@@ -2,6 +2,8 @@
 
 What got built, which inputs earned a place, what the numbers say, and how to check it yourself.
 
+*The numbers in this walkthrough are from when Phase 3 was built (Nov 2026); [RESULTS.md](../RESULTS.md) has the current ones.*
+
 ## Try it
 
 ```bash
@@ -79,8 +81,8 @@ Each one is built one date at a time. A game only sees results from earlier date
 
 The method: start with home court and strength, then add each group in the plan's order.
 - A group stays only if it lowers the **tuning-season** Brier by at least 0.0001.
-- The tuning seasons are 2005-06 to 2018-19. Validation is shown alongside, but never used to decide.
-- The full table is in `reports/margin_inputs.csv`.
+- The tuning seasons are 2006-07 to 2018-19 (2005-06 only trains the first model). Validation is shown alongside, but never used to decide.
+- The full table is in `reports/margin_inputs.csv`. It was re-run in Phase 4 with injuries added, so its last three rows (measured with injuries) differ from this table's.
 
 | Step | Tuning Brier | Change | Validation Brier | Kept? |
 |---|---|---|---|---|
@@ -97,7 +99,7 @@ The method: start with home court and strength, then add each group in the plan'
 
 **What it means:**
 - **Four factors** say *why* a team is good (shooting, turnovers), but the strength rating already says *how* good. Adding them added noise, not information.
-- **Rest matters, and it's growing.** A back-to-back cost about 1.2 points in the weights fit for 2019-20, and about 1.9 points in this season's.
+- **Rest matters, and it's growing.** A back-to-back cost about 1.2 points in the weights fit for 2019-20, and about 1.9 points in this season's Phase 3 fit (about 1.8 in a later fit; see RESULTS).
 - **Travel adds nothing once rest is in.** Long trips usually come with back-to-backs, so rest already carries that effect.
 - **The Elo gap still helps** on top of the strength rating, because the two measure strength differently: Elo reacts game by game, while the rating weighs the whole season.
 - **Starting point:** home court plus strength alone is slightly *worse* than Elo. The inputs together are what beat it.

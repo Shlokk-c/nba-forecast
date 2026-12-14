@@ -22,7 +22,7 @@ The 2024-25 to 2026-27 seasons were locked: `nba backtest` refused them until th
 - **Calibration gap: 1.2%.** See `reports/margin_calibration_2024-2026.png`.
 - **No-peeking check:** pass.
 - **Against the plan's estimates:**
-  - "good stats model (our goal)": about 66–68% and Brier about 0.205. **Met.**
+  - "good stats model (the goal)": about 66–68% and Brier about 0.205. **Met.**
   - "good Elo": about 65–66% and 0.21. **Elo matched it.**
   - Vegas closing lines: about 68–70%. **Not measured** (no free lines).
 
@@ -47,7 +47,7 @@ Saved in `reports/simulator_final_test.csv`.
 
 ## What was tested, and what was kept
 
-Rule: keep an input or setting only if it lowers the tuning-season Brier (2005–2018) by at least 0.0001.
+Rule: keep an input or setting only if it lowers the tuning-season Brier (2005–2018 for Elo; 2006–2018 for the margin model, whose first season only trains it) by at least 0.0001.
 
 | Tested | Kept? | Evidence |
 |---|---|---|
@@ -63,7 +63,7 @@ Rule: keep an input or setting only if it lowers the tuning-season Brier (2005�
 | Training window (3 or 10 seasons instead of 6) | no | no difference |
 | Sigma fit to wins rather than margins | **yes** | Tuning Brier 0.2068 → 0.2066, calibration gap 1.7% → 1.0% |
 | Playoff weighting (top 8 at playoff minutes) | no | Brier barely moved; validation playoff accuracy 65.6% → 62.2% |
-| Wider noise for Cup games | no | Cup margins are *less* scattered (ratio 0.92, 95% range 0.83–1.01) |
+| Wider noise for Cup games | no | Cup margins are *less* scattered (ratio 0.92, 95% range 0.83–1.01). Measured on 2023-24 to 2026-27, mostly test-season games: see note 3 |
 
 The tables are in `reports/margin_inputs.csv`, `reports/playoff_weighting.csv` and `reports/tuning/elo_grid.csv`.
 
@@ -75,7 +75,7 @@ The tables are in `reports/margin_inputs.csv`, `reports/playoff_weighting.csv` a
 | **The report published 30+ minutes before tip-off** (used) | **0.2189** | **64.7%** |
 | Who actually sat (hindsight) | 0.2182 | 65.1% |
 
-A backtest built on hindsight would overstate the injury gain by about a quarter. Saved in `reports/injury_hindsight.csv`.
+A backtest built on hindsight would overstate the injury gain by about a third (0.0026 against 0.0020, from the unrounded scores): about a quarter of the gain it shows isn't real. Saved in `reports/injury_hindsight.csv`.
 
 ## The challenger: margin2 (validation only)
 
@@ -116,7 +116,7 @@ margin2 was built after the plan was finished, from a research round that used t
 **How the switch is decided.** The rule agreed on Nov 29, 2026: margin2 replaces margin as `main_model` once both models have been locked on at least 500 of the same games and those games are graded, provided margin2's Brier on those shared games is lower. Otherwise margin2 stays the challenger, and the comparison is looked at again at the end of the season. The code reads it this way:
 
 - **Decided once,** on the first 500 shared graded games in date order. Later games are shown for the end-of-season look but don't change the verdict.
-- **Recomputed each time.** Nothing is stored, so a verdict already shown can still shift if one of the first 500 games leaves the schedule, or an earlier shared game (a postponed one, say) is graded late. A game dated after the 500th never changes it, whenever it's graded.
+- **Recomputed each time.** Nothing is stored, so a verdict already shown can still shift if one of the first 500 games leaves the schedule, or an earlier shared game is graded late (one whose final score reached the NBA's feed late, say). A game dated after the 500th never changes it, whenever it's graded.
 - **Same run only.** A game counts only if both forecasts were locked within 15 minutes of each other, so neither knew a newer injury report than the other.
 - **Still on the schedule.** A shared game that is no longer on the schedule (cancelled or renumbered) doesn't count.
 - **The verdict** appears in `nba log` and the dashboard's prediction log: "not yet: N of 500 shared games", "rule met on the first 500 shared games (through D) ...; consider setting main_model: margin2", or "rule not met ...; margin2 stays the challenger until the end-of-season review".
@@ -124,7 +124,7 @@ margin2 was built after the plan was finished, from a research round that used t
 
 ## Season and playoff simulator (Dec 1 snapshots)
 
-| Tau (strength uncertainty, points) | Playoff-spot Brier, 2005–2018 | Playoff-spot Brier, 2019–2023 | Champion's odds, 2005–2018 | Champion's odds, 2019–2023 |
+| Tau (strength uncertainty, points) | Playoff-spot Brier, 2006–2018 | Playoff-spot Brier, 2019–2023 | Champion's odds, 2006–2018 | Champion's odds, 2019–2023 |
 |---|---|---|---|---|
 | 0 | 0.120 | 0.151 | 29.0% | 20.2% |
 | **2 (used)** | **0.114** | 0.145 | 24.0% | 17.5% |
@@ -139,17 +139,18 @@ margin2 was built after the plan was finished, from a research round that used t
 - **Total points:** this tiebreaker is estimated for overtime games, and it never decided any of those fields.
 - **Backtest (2023–2025):** three tournaments are too few to judge.
   - Group stage: quarterfinalist Brier 0.186, against 0.196 for equal odds.
-  - Champions: the 2023 Lakers had 9%, the 2024 Bucks 7% and the 2025 Knicks 14% when the knockouts started.
+  - Champions: the 2023 Lakers had about 8%, the 2024 Bucks about 7% and the 2025 Knicks about 16% when the knockouts started (10.3% on average, against 12.5% for equal odds).
 - **Data:** `reports/cup_backtest.csv`.
 
 ## Things to know about how these numbers were made
 
 1. **Home court that learns was chosen on validation.** The tuning seasons couldn't tell fixed and learning apart, so validation picked between them. Validation is meant for choosing between model versions; the test seasons were never involved.
 2. **The simulator's tau was chosen with a metric picked after seeing the results** (playoff-spot Brier, because it's the least noisy). Title odds alone would have favoured tau = 0 on the tuning seasons.
-3. **The Cup backtest replayed the 2024 and 2025 Cups,** about 130 games inside the test seasons, before the final test. Nothing changed because of it (tau stayed at 2), but those games weren't completely unseen.
+3. **Two Phase 6 checks used test-season games before the final test.** The Cup backtest replayed the 2024 and 2025 Cups (about 130 games). The check on whether Cup games swing more compared spread misses in 240 Cup group games and 3,713 other games from 2023-24 to 2026-27. 2,729 of those games are test-season games: 93% of the final test's 2,924, every regular-season test game except the 12 Cup knockout games. The size of the misses it measured is closely related to the final test's spread error. Neither check changed the model (tau stayed at 2 and the Cup noise wasn't widened). The noise check isn't in the code, so it can't be re-run. `nba cup --backtest` replays the 2024 and 2025 Cups each time it runs.
 4. **The first exploratory Elo settings search wasn't logged.** `nba tune` reproduces it, and the full grid is in `reports/tuning/elo_grid.csv`.
 5. **Locked forecasts from Nov 28, 2026 were made by the Phase 3 model**, before injuries were added. They stay as saved, because locked forecasts are never edited.
 6. **margin2's validation seasons weren't a completely clean test.** In the research, tuning chose each idea's settings, but an idea was kept only if its gain also held up on validation ("TUNE decides, VALIDATE confirms"). The ideas that failed there were dropped, so margin2's validation numbers flatter it a little. That's one reason the switch is decided in the live log.
+7. **The final test's 2025-26 games from Dec 23, 2025 were scored without injury reports.** The backfill found no reports from Dec 22, 2025 to the end of that season, most likely because the NBA changed its report file names mid-season (see BACKLOG). So for 892 of the 2,924 games (31%) the margin model read nobody as out, as it does whenever there's no report; Elo doesn't use injuries. Dec 22's 7 games used the report from the evening before, which listed players for 4 of them. The test stays as recorded and was not re-scored.
 
 ## What the scores mean
 

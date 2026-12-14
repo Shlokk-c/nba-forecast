@@ -8,9 +8,11 @@ unplayed day, Feb 15, 2024, still to save: 5 games at 6:30 PM ET, so the job's w
 state: nothing here installs or loads a job.
 """
 
+import os
 import shutil
 import signal
 import sqlite3
+import sys
 import threading
 from contextlib import closing
 from dataclasses import replace
@@ -26,11 +28,12 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from nbaforecast import autorun, autorun_entry, cli, forecast, launchd
-from nbaforecast.config import EloSettings, MarginSettings, Splits, load_config
+from nbaforecast.config import PROJECT_ROOT, EloSettings, MarginSettings, Splits, load_config
 from nbaforecast.data import injuries, store
 
 MORNING = "T12:00:00+00:00"   # 7 AM ET
 WINDOW = "T22:30:00+00:00"    # 5:30 PM ET, an hour before the 6:30 PM games
+WHICH = shutil.which          # the real one: the `nba` fixture says a plain `nba` is on PATH
 
 
 @pytest.fixture(scope="module")
@@ -91,6 +94,7 @@ def nba(league, tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "load_config", lambda: cfg)
     monkeypatch.setattr(cli, "console", Console(width=400))
     monkeypatch.setattr(autorun, "LOCAL_ZONE", ZoneInfo("America/Chicago"))
+    monkeypatch.setattr(shutil, "which", lambda name, mode=None, path=None: f"/usr/local/bin/{name}")
     return Nba(cfg, day, monkeypatch)
 
 
@@ -237,6 +241,44 @@ def test_auto_status_off_and_on(nba):
     on = nba("auto", "status").output.splitlines()
     assert on[0] == "Automatic update: on · checks every 15 min · last check 0 min ago (6:00 AM CST)"
     assert on[-1].endswith("Turn off: nba auto remove")
+
+
+# --- the printed `nba ...` commands, when only `uv run nba` works ------------------------------
+
+LINK = f'mkdir -p ~/.local/bin && ln -s "{PROJECT_ROOT / ".venv" / "bin" / "nba"}" ~/.local/bin/nba'
+TIP = (f"Tip: nba isn't on your PATH, so the nba commands shown here need uv run in front. To make them work as typed: "
+       f"{LINK} (~/.local/bin must be on your PATH)")
+
+
+@pytest.mark.parametrize("found", [None, "/opt/local/bin/nba"])
+def test_status_and_auto_status_say_how_to_put_nba_on_the_path(found, nba, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name, mode=None, path=None: found)
+    for args in (["status"], ["auto", "status"]):
+        out = nba(*args)
+        assert out.exit_code == 0, out.output
+        if found is None:
+            assert out.output.splitlines()[-1] == TIP and out.output.count("ln -s") == 1
+        else:
+            assert "ln -s" not in out.output and "PATH" not in out.output
+
+
+def test_the_path_tip_leaves_out_the_folder_uv_run_adds(nba, monkeypatch, tmp_path):
+    # `uv run` puts the environment's own bin folder, where nba is, first on PATH; a plain shell doesn't have it.
+    monkeypatch.setattr(shutil, "which", WHICH)
+    own, other = tmp_path / "venv" / "bin", tmp_path / "bin"
+
+    def executable(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+
+    executable(own / "nba")
+    other.mkdir()
+    monkeypatch.setattr(sys, "prefix", str(own.parent))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(own), str(other)]))
+    assert TIP in nba("status").output
+    executable(other / "nba")   # linked as the tip says
+    assert "ln -s" not in nba("status").output
 
 
 # --- the `nba auto` commands --------------------------------------------------------------

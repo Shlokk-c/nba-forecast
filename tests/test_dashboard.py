@@ -3,17 +3,20 @@
 It includes games with no score yet, the case that once crashed the log endpoint.
 """
 
+import hashlib
 import json
 import re
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 import pytest
 from conftest import synthetic_games
 
 from nbaforecast import forecast
-from nbaforecast.config import EloSettings, MarginSettings, Splits, load_config
+from nbaforecast.config import EloSettings, Margin2Settings, MarginSettings, Splits, load_config
 from nbaforecast.data import store
 from nbaforecast.dashboard import server
 
@@ -78,6 +81,77 @@ def test_tonight_has_forecasts_and_reasons(fake_db):
 def test_log_shows_pending_games_as_pending(fake_db):
     rows = server.log()["rows"]
     assert rows and all(r["hit"] is None and r["home_pts"] is None for r in rows)
+
+
+# --- the forecast saved before tip-off, next to the newest one -----------------------------------
+
+def log_state(db) -> tuple[int, str]:
+    """The prediction log's row count and a hash of every row in it."""
+    with closing(sqlite3.connect(db)) as conn:
+        rows = conn.execute("SELECT * FROM predictions ORDER BY game_id, model").fetchall()
+    return len(rows), hashlib.sha256(repr(rows).encode()).hexdigest()
+
+
+def saved_rows(db, model: str) -> dict:
+    """`model`'s saved forecasts as the endpoints should send them, rounded like the newest numbers."""
+    with closing(sqlite3.connect(db)) as conn:
+        rows = conn.execute("SELECT game_id, home_prob, home_margin, locked_at_utc FROM predictions WHERE model = ?",
+                            (model,)).fetchall()
+    return {gid: {"home_prob": round(p, 4), "home_margin": round(m, 1), "locked_at_utc": at} for gid, p, m, at in rows}
+
+
+def made_up_margin2(monkeypatch, day: str, games=2):
+    """margin2 as the challenger, made up from margin's forecasts (the fake league has no player box
+    scores to build it from), with its own saved forecasts for `day`'s first `games` games: saved 41
+    seconds after margin's, picking the other team."""
+    margin = server._models()["margin"]
+    preds = margin.predictions.assign(s_home=0.0, s_pbox=0.0, s_ppm=0.0, s_fast=0.0, s_elo=0.0, injury_points=0.0)
+    fc = forecast.ModelForecast("margin2", preds, Margin2Settings(groups=server.load_config().margin.groups),
+                                margin.last_result_date, margin.home_court_points, float("nan"))
+    monkeypatch.setattr(server, "_margin2", lambda: (fc, None))
+    with closing(sqlite3.connect(server.load_config().database)) as conn, conn:
+        ids = [r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE model = 'margin' AND game_date = ? "
+                                          "ORDER BY tip_utc, game_id LIMIT ?", (day, games))]
+        conn.executemany("INSERT INTO predictions SELECT game_id, 'margin2', ?, tip_utc, game_date, home_team_id, "
+                         "away_team_id, 1 - home_prob, -home_margin, proj_away, proj_home, data_through, settings "
+                         "FROM predictions WHERE model = 'margin' AND game_id = ?",
+                         [(f"{day}T12:00:41Z", gid) for gid in ids])
+    return ids
+
+
+def test_tonight_and_the_challenger_send_each_models_own_saved_forecast(fake_db, monkeypatch):
+    db = server.load_config().database
+    games = server.tonight(fake_db)["games"]
+    # The main model's saved forecast for each game, with when it was saved (all five, at noon UTC).
+    assert len(games) == 5 and {g["game_id"]: g["locked_pick"] for g in games} == saved_rows(db, "margin")
+    assert all(g["locked"] and g["locked_pick"]["locked_at_utc"] == f"{fake_db}T12:00:00Z" for g in games)
+    # The day before was played, but nothing was saved for it: null, not the newest numbers.
+    before = (date.fromisoformat(fake_db) - timedelta(days=1)).isoformat()
+    past = server.tonight(before)["games"]
+    assert past and all(g["status"] == "final" and g["locked_pick"] is None and not g["locked"] for g in past)
+    # margin2's fold-out carries margin2's own saved forecasts (two games), not margin's.
+    ids = made_up_margin2(monkeypatch, fake_db)
+    challenger = server.challenger(fake_db)
+    assert challenger["available"] and challenger["model"] == "margin2"
+    picks = {g["game_id"]: g["locked_pick"] for g in challenger["games"]}
+    assert len(picks) == 5 and {gid: p for gid, p in picks.items() if p is not None} == saved_rows(db, "margin2")
+    assert sorted(saved_rows(db, "margin2")) == sorted(ids) and len(ids) == 2
+    assert all(g["locked"] == (g["game_id"] in ids) for g in challenger["games"])
+    assert all(picks[gid]["home_prob"] != saved_rows(db, "margin")[gid]["home_prob"] for gid in ids)
+    assert {g["game_id"]: g["locked_pick"] for g in server.tonight(fake_db)["games"]} == saved_rows(db, "margin")
+    assert all(g["locked_pick"] is None for g in server.challenger(before)["games"])
+    json.dumps(challenger, allow_nan=False)
+
+
+def test_showing_the_saved_forecasts_writes_nothing_to_the_prediction_log(fake_db, monkeypatch):
+    db = server.load_config().database
+    made_up_margin2(monkeypatch, fake_db)
+    before_day = (date.fromisoformat(fake_db) - timedelta(days=1)).isoformat()
+    state = log_state(db)
+    for answer in (server.tonight(fake_db), server.tonight(before_day), server.tonight(),
+                   server.challenger(fake_db), server.challenger(before_day), server.log(), server.status()):
+        json.dumps(answer, allow_nan=False)
+    assert log_state(db) == state and state[0] == 12   # elo's and margin's five, margin2's two
 
 
 # --- margin2 on a database without player box scores, and what invalidates the cache --------------

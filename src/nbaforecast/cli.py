@@ -1,6 +1,6 @@
 """The `nba` command.
 
-    nba update            download anything new and run the data checks
+    nba update            download new games and the injury report, run the checks, save today's forecasts
     nba update --rebuild  reprocess every season from saved responses
     nba status            what's stored, season by season
     nba check             run the data checks on their own
@@ -106,6 +106,27 @@ def _say(text: str) -> None:
     console.print(escape(text), highlight=False, soft_wrap=True)
 
 
+def _path_hint() -> str | None:
+    """`nba status` and `nba auto status`'s tip when a plain `nba` isn't on PATH: the `nba ...`
+    commands this project prints (there and in the automatic update's notices) then work only as
+    `uv run nba ...`. The running environment's own bin folder is left out of the search, because
+    `uv run` puts it on PATH and a plain shell doesn't. None when `nba` is found."""
+    import os
+    import shutil
+    import sys
+
+    from nbaforecast.config import PROJECT_ROOT
+
+    own = os.path.realpath(os.path.join(sys.prefix, "bin"))
+    folders = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and os.path.realpath(p) != own]
+    if shutil.which("nba", path=os.pathsep.join(folders)) is not None:
+        return None
+    link = PROJECT_ROOT / ".venv" / "bin" / "nba"
+    return (f"Tip: nba isn't on your PATH, so the nba commands shown here need uv run in front. "
+            f'To make them work as typed: mkdir -p ~/.local/bin && ln -s "{link}" ~/.local/bin/nba '
+            f"(~/.local/bin must be on your PATH)")
+
+
 def _autorun_line(cfg, for_today: bool) -> str | None:
     """The automatic update's line for `nba status` (always) or `nba today` (only when
     something needs a look). It never stops the command it's part of."""
@@ -122,7 +143,8 @@ def _autorun_line(cfg, for_today: bool) -> str | None:
 def update(rebuild: bool = typer.Option(False, help="Reprocess every season from saved responses."),
            save_now: bool = typer.Option(False, "--save-now", help="While the automatic update is on: save "
                                          "today's forecasts now, before its window opens.")):
-    """Download new games, store them, and run the data checks."""
+    """Download new games, run the data checks, fetch the newest injury report and save today's
+    forecasts (while the automatic update is on: only inside its window, or with --save-now)."""
     from nbaforecast import autorun
 
     cfg = load_config()
@@ -216,6 +238,9 @@ def status():
     console.print(table)
     console.print(f"Last update: {store.get_meta(conn, 'last_update_date') or 'never'}")
     _say(_autorun_line(load_config(), for_today=False))
+    hint = _path_hint()
+    if hint:
+        _say(hint)
 
 
 @app.command()
@@ -570,6 +595,12 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
     other = models.get(rival) if fc.model != rival else None
     other_prob = other.predictions.set_index("game_id")["home_prob"] if other is not None else None
     same_pick = lambda p, home_fav: "—" if p != p else f"{(p if home_fav else 1 - p):.0%}"
+    # The forecasts this model saved before tip-off: a finished game is graded on its saved pick, not on
+    # the newest one shown in the table (they can differ after newer data or a model change). Read only.
+    saved_picks = {game_id: (prob, margin, at) for game_id, prob, margin, at in conn.execute(
+        "SELECT game_id, home_prob, home_margin, locked_at_utc FROM predictions WHERE game_date = ? AND model = ?",
+        (target, fc.model))}
+    changed = []   # games whose saved forecast reads differently from the table
     when = datetime.fromisoformat(target).strftime("%A, %b %-d")
     table = Table(title=f"{when} · {len(games_today)} games · {fc.model} model · results through {fc.last_result_date}")
     cols = ["Tip (ET)", "Matchup", "Win prob", "Elo"] + ([rival] if other is not None else []) \
@@ -582,19 +613,23 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
         cells = [same_pick(elo_prob.get(g.game_id, float("nan")), home_fav)]
         if other is not None:
             cells.append(same_pick(other_prob.get(g.game_id, float("nan")), home_fav))
-        tip = "—"
-        if isinstance(g.tip_utc, str):
-            tip = datetime.fromisoformat(g.tip_utc.replace("Z", "+00:00")).astimezone(forecast.EASTERN).strftime("%-I:%M %p")
+        tip = "—" if not isinstance(g.tip_utc, str) else _eastern_clock(g.tip_utc)
         sep = " vs " if g.neutral_site else " @ "
         tag = " · Cup" if isinstance(g.cup_stage, str) else ""
         why = ", ".join(f"{v:+.1f} {k}" for k, v in forecast.reasons_for(fc, g)[:3])
         score = forecast.projected_score(g.proj_home, g.proj_away)
         proj = "—" if score is None else f"{score[1]}–{score[0]}"
+        home, away = abbr(g.home_team_id), abbr(g.away_team_id)
+        pick_saved = saved_picks.get(g.game_id)
+        if pick_saved is not None:
+            then = _pick_text(pick_saved[0], pick_saved[1], home, away)
+            if then != _pick_text(g.home_prob, g.home_margin, home, away):
+                changed.append(f"  {away}{sep}{home}: locked before tip-off, {_eastern_clock(pick_saved[2])} ET: "
+                               f"{then} · the numbers above are the latest forecast")
         result = ""
         if g.status == "final":
-            hit = (g.home_pts > g.away_pts) == home_fav
-            result = f"{int(g.away_pts)}–{int(g.home_pts)} " + ("[green]hit[/]" if hit else "[red]miss[/]")
-        table.add_row(tip, f"{abbr(g.away_team_id)}{sep}{abbr(g.home_team_id)}{tag}", f"{pick} {prob:.0%}", *cells,
+            result = f"{int(g.away_pts)}–{int(g.home_pts)} " + _grade(pick_saved, g.home_pts > g.away_pts)
+        table.add_row(tip, f"{away}{sep}{home}{tag}", f"{pick} {prob:.0%}", *cells,
                       f"{pick} −{abs(g.home_margin):.1f}", proj, why, result)
     console.print(table)
     columns = "The Elo column is Elo's chance for the same pick" + (
@@ -606,8 +641,12 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
                  "injuries reason.")
     else:
         lists = "Missing players show the points they cost."
+    graded = (" Finished games are graded on the forecast saved before tip-off."
+              if (games_today["status"] == "final").any() else "")
     console.print(f"Home court is worth {fc.home_court_points:.1f} points right now. Projected scores are away–home. "
-                  f"{columns} {lists}")
+                  f"{columns} {lists}{graded}")
+    for line in changed:
+        _say(line)
     # margin2's numbers for a day after the next game day will move once the days before it are played.
     if forecast.CHALLENGER in (fc.model, getattr(other, "model", None)):
         note = forecast.provisional_note(target, models["elo"].predictions)
@@ -656,6 +695,26 @@ def _locked(conn, target: str, model: str) -> int:
     """How many of `target`'s games have a saved forecast from `model`."""
     return conn.execute("SELECT COUNT(*) FROM predictions WHERE game_date = ? AND model = ?",
                         (target, model)).fetchone()[0]
+
+
+def _eastern_clock(stamp: str) -> str:
+    """A UTC time from the schedule or the prediction log, in Eastern time: '2026-11-28T23:20:25Z' is '6:20 PM'."""
+    from nbaforecast import forecast
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(forecast.EASTERN).strftime("%-I:%M %p")
+
+
+def _pick_text(home_prob: float, home_margin: float, home: str, away: str) -> str:
+    """A forecast as `nba today`'s Win prob and Spread columns show it: 'HOU 72% · HOU −7.5'."""
+    pick, prob = (home, home_prob) if home_prob >= 0.5 else (away, 1 - home_prob)
+    return f"{pick} {prob:.0%} · {pick} −{abs(home_margin):.1f}"
+
+
+def _grade(saved: tuple | None, home_won: bool) -> str:
+    """A finished game's grade in `nba today`: the forecast saved before tip-off, hit or miss (as
+    `nba log` grades it), or '(not locked)' when none was saved, with nothing to grade."""
+    if saved is None:
+        return "[dim](not locked)[/]"
+    return "[green]hit[/]" if (saved[0] >= 0.5) == home_won else "[red]miss[/]"
 
 
 def _print_today_line(cfg) -> None:
@@ -960,6 +1019,9 @@ def auto_status():
 
     for line in autorun_status.status_lines(load_config()):
         _say(line)
+    hint = _path_hint()
+    if hint:
+        _say(hint)
 
 
 @auto_app.command("remove")

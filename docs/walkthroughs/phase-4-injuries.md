@@ -2,6 +2,8 @@
 
 What got built, what the injury report adds, how much hindsight would have flattered it, and what happened with Vegas.
 
+*The numbers in this walkthrough are from when Phase 4 was built (Nov 2026); [RESULTS.md](../RESULTS.md) has the current ones.*
+
 ## Try it
 
 ```bash
@@ -26,7 +28,7 @@ uv run pytest                       # 106 tests, no network needed
 | Always home | 55.4% | 0.247 | 0.688 | — |
 
 - **It beats Elo in every validation season now.** In Phase 3 it only tied in two of them.
-- **Injuries are the biggest single gain so far:** about double what all the Phase 3 inputs added together.
+- **Injuries are the biggest single gain so far:** on the validation seasons, from the real reports, they lowered Brier by 0.0020, slightly more than form, rest and the Elo gap together (0.0018) and about twice the Phase 3 model's whole lead over Elo (0.0010). On the tuning seasons they look bigger next to the Phase 3 inputs (0.0016 against 0.0011), but those seasons can only use who actually sat, which overstates it.
 - **Calibration gap: 1.1%.**
 - **No-peeking check on real data:** pass. Every input, including player values, was rebuilt from scrambled future box scores.
 
@@ -42,7 +44,7 @@ The plan said to measure this on the seasons that have official reports. The arc
 | **Injuries from the pre-game report** (what a forecast can know) | **0.2189** | **64.7%** | **10.69** |
 | Injuries by hindsight (who actually sat) | 0.2182 | 65.1% | 10.68 |
 
-- **About a quarter of the apparent gain is fake.** Hindsight says injuries improve Brier by 0.0027; the honest report-based number is 0.0020.
+- **About a quarter of the apparent gain is fake.** Hindsight says injuries improve Brier by 0.0026 (0.0027 from the rounded table above); the honest report-based number is 0.0020.
 - **Accuracy is overstated too:** hindsight says 65.1%, the report says 64.7%.
 - **The report version is what the model uses.** Hindsight exists only for this comparison, saved in `reports/injury_hindsight.csv`.
 - **Coverage:** 99.9% of validation games (6,267 of 6,276) had a report published at least 30 minutes before tip-off.
@@ -53,7 +55,7 @@ The plan said to measure this on the seasons that have official reports. The arc
 The NBA publishes a PDF listing each team's Out, Doubtful, Questionable and Probable players. This season that's every 15 minutes. Old reports stay online at predictable addresses.
 
 - **Fetching:** one request every 1.5 seconds, each report saved to `data/raw/injuries/`. Up to three downloads can be in flight, because each old report takes about 6 seconds to arrive, but they still start at least 1.5 seconds apart. The requests identify themselves honestly; nothing gets around any blocking.
-- **Which reports:** the 5 PM report for every game day, plus 11 AM on days with a game before 6 PM ET. The validation seasons took 1,199 reports; 86 game days had no 5 PM report.
+- **Which reports:** the 5 PM report for every game day, plus 11 AM on days with a game before 6 PM ET. The validation seasons took 1,199 reports. Every game day had its 5 PM report; 86 days with an early game had no 11 AM report.
 - **Reading a PDF:** each word is placed in a column by its position on the page, using the header row. A team or game is printed once and applies to the rows below it.
 - **Three formats turned up and are all handled:**
   - 2019-20, which has extra "Category" and "Previous Status" columns

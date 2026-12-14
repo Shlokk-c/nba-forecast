@@ -2,6 +2,8 @@
 
 What got built, how each piece works in plain English, and how to check it yourself.
 
+*The numbers in this walkthrough are from when Phase 1 was built (Nov 2026); [RESULTS.md](../RESULTS.md) has the current ones.*
+
 ## Try it
 
 ```bash
@@ -19,7 +21,7 @@ uv run pytest                # 37 tests, no network needed
 The first season to download (2004-05), the wait between requests (1.5 s), the per-request timeout, and the retry count. Change a number here, not in the code.
 
 ### 2. `data/fetch.py`: polite downloading
-- **One request returns a whole season** (every team's box score, or every player's), so all of history is about 150 requests, not tens of thousands.
+- **One request returns a whole season** (every team's box score, or every player's), so all of history is about 135 requests, not tens of thousands.
 - **It waits at least 1.5 seconds between requests.** On an error it waits 5, then 10, 20 and 40 seconds before giving up with a clear message.
 - **Every response is saved to `data/raw/`** and reused next time. Example: the 2015-16 team log is downloaded once; every later run reads the saved file.
 - **The season in progress is the exception:** it's re-downloaded each run so new games show up.
@@ -90,9 +92,9 @@ They use tiny hand-made seasons and a fake stats.nba.com, so they run in about a
 - the waits and retries behave
 - each data check catches the problem it's meant to catch
 
-## What I found in the real data
+## What the real data showed
 
-**The first full download:** 23 seasons (2004-05 to 2026-27 so far), **28,663 finished games**, 945 scheduled games, about 620,000 player box scores, in **135 requests** over roughly 12 minutes. Rebuilding the whole database from saved responses takes about 15 seconds.
+**The first full download:** 23 seasons (2004-05 to 2026-27 so far), **28,663 finished games**, 945 scheduled games, about 600,000 player box scores, in **135 requests** over about 4 minutes. Rebuilding the whole database from saved responses takes about 15 seconds.
 
 **Checked against nba.com:** all 11 games from Nov 27, 2026 match exactly: teams, scores, home/away and Cup groups.
 
@@ -113,7 +115,7 @@ The last three surfaced through a check added along the way, `unlisted_venue`: i
 
 **Also found later:** before a season's first game the NBA's game logs come back empty, and `nba update` crashed on that. The crash would have hit every run from July 1, when the new season becomes the current one, until the season's first tip-off. So a run before opening night's first game couldn't have saved any forecast, and that night's injury report matched only teams that had already played that season (none, before the first game). An empty season is now stored as just its scheduled games, and a team with no game yet that season matches the report under its latest earlier name. A rehearsal of 2026-27's opening night on a copy of the database then ran the whole chain: the update, the data checks, matching the injury report, all three models, saving forecasts, both simulators and the dashboard.
 
-**Known issues in the NBA's own data, kept as warnings (not fixable on our side):**
+**Known issues in the NBA's own data, kept as warnings (not fixable in this project):**
 - **About 125 team-games in 2005-06 and 2006-07 have incomplete player minutes.** For example, a game where Toronto's players add up to 69 minutes instead of 240. Player points still add up, so scoring is fine. When Phase 4 builds the injury adjustment from minutes, those games get skipped or flagged.
 - **One 2026 game (Pelicans vs. Nuggets, Nov 14) credits Denver with 168 team minutes.** The Pelicans' row shows 240. This may get corrected at the source; `nba update` will pick it up if so.
 

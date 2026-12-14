@@ -1,12 +1,15 @@
-"""How results are shown: projected scores, final scores in the log, and the playoff tables'
-order. (The dashboard page's playoff order is checked in test_dashboard_page.py.)"""
+"""How results are shown: projected scores, final scores in the log, the playoff tables' order,
+and `nba today` grading a past day on the forecasts saved before tip-off. (The dashboard page's
+playoff order and grading are checked in test_dashboard_page.py.)"""
 
 import re
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 
 import pandas as pd
 from rich.console import Console
+from test_dashboard import fake_league, log_state
 from test_forecast import SETTINGS, at, league_in
 from typer.testing import CliRunner
 
@@ -57,3 +60,51 @@ def test_playoff_tables_list_teams_by_projected_record(tmp_path, monkeypatch):
     monkeypatch.setattr(forecast, "team_lookup", lambda conn: {t: {"abbr": a, "name": a} for t, a, *_ in teams})
     output = cli_on(tmp_path / "nba.sqlite", monkeypatch, "playoffs", "--conference", "East")
     assert re.findall(r"│ ([A-Z]{3}) ", output) == ["BOS", "DET", "NYK", "CHI", "IND"]
+
+
+# Two forecasts saved before tip-off on Nov 28, 2026 (the real rows): HOU 72% at home, OKC 85% on the road.
+SAVED_HOME_PICK, SAVED_ROAD_PICK = (0.7207723009900601, 7.548271210564973), (0.1544759855943952, -13.12476413225189)
+
+
+def test_today_for_a_past_day_grades_the_forecast_saved_before_tip_off(tmp_path, monkeypatch):
+    # A played day whose saved forecasts differ from the newest ones the table shows:
+    # one saved pick won where the newest pick lost, one lost where the newest won, the rest weren't saved.
+    db = tmp_path / "nba.sqlite"
+    cfg, first_unplayed = fake_league(db)
+    conn = store.connect(db)
+    newest = forecast.run_models(conn, cfg, include_margin2=False)["margin"].predictions
+    played = newest[newest["status"] == "final"]
+    right = (played["home_prob"] >= 0.5) == (played["home_pts"] > played["away_pts"])
+    day = max(d for d, ok in right.groupby(played["game_date"]) if ok.any() and not ok.all())
+    assert day > "2023-11-05"   # Eastern standard time: 17:05 UTC is 12:05 PM
+    games = played[played["game_date"] == day]
+    won, lost = games[~right[games.index]].iloc[0], games[right[games.index]].iloc[0]   # by the saved pick
+    abbr = lambda tid: f"T{tid % 100}"
+    lines = {}
+    for g, picks_winner in ((won, True), (lost, False)):
+        home_wins = g.home_pts > g.away_pts
+        prob, margin = SAVED_HOME_PICK if home_wins == picks_winner else SAVED_ROAD_PICK
+        conn.execute("INSERT INTO predictions VALUES (?, 'margin', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, '{}')",
+                     (g.game_id, f"{day}T17:05:00Z", g.tip_utc, day, int(g.home_team_id), int(g.away_team_id), prob,
+                      margin, g.data_through))
+        team = abbr(g.home_team_id) if prob >= 0.5 else abbr(g.away_team_id)
+        saved = f"{team} {'72%' if prob >= 0.5 else '85%'} · {team} {'−7.5' if prob >= 0.5 else '−13.1'}"
+        lines[g.game_id] = (f"  {abbr(g.away_team_id)} @ {abbr(g.home_team_id)}: locked before tip-off, 12:05 PM ET: "
+                            f"{saved} · the numbers above are the latest forecast")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(forecast, "utc_now", lambda: datetime.fromisoformat(f"{first_unplayed}T12:00:00+00:00"))
+    monkeypatch.setattr(cli, "load_config", lambda: cfg)
+    monkeypatch.setattr(cli, "console", Console(width=250))
+    before = log_state(db)
+    out = CliRunner().invoke(cli.app, ["today", "--date", day])
+    assert out.exit_code == 0, out.output
+    assert log_state(db) == before   # the saved rows are unchanged (today's games were already saved)
+    output = out.output.splitlines()
+    row = lambda g: next(line for line in output if f"│ {abbr(g.away_team_id)} @ {abbr(g.home_team_id)} " in line)
+    score = lambda g: f"{int(g.away_pts)}–{int(g.home_pts)}"
+    assert row(won).rstrip().endswith(f" {score(won)} hit │") and row(lost).rstrip().endswith(f" {score(lost)} miss │")
+    others = games[~games["game_id"].isin([won.game_id, lost.game_id])]
+    assert len(others) == 3 and all(row(g).rstrip().endswith(f" {score(g)} (not locked) │") for g in others.itertuples())
+    assert lines[won.game_id] in output and lines[lost.game_id] in output
+    assert "Finished games are graded on the forecast saved before tip-off." in " ".join(out.output.split())

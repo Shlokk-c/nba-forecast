@@ -4,11 +4,11 @@ Every team starts at 1500. After each game the winner takes points from the lose
 An upset moves more points than an expected win, and a blowout moves more than a
 one-point game (with diminishing returns).
 
-Worked example (home court 70, 28 Elo points per point of spread):
+Worked example (home court 70 for illustration; 26.8 Elo points per point of spread, as fitted in config.yaml):
     Boston 1650 hosts Charlotte 1450.
     gap = 1650 - 1450 + 70 = 270
     P(Boston wins) = 1 / (1 + 10^(-270/400)) = 82.6%
-    spread = 270 / 28 = Boston by 9.6
+    spread = 270 / 26.8 = Boston by 10.1
 
 The no-peeking rule lives in run_elo(): games are replayed one date at a time, and
 every game on a date is predicted BEFORE any result from that date is applied. Each

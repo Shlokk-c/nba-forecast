@@ -110,9 +110,9 @@ The schedule downloaded on Dec 2 lists two Cup semifinals on Tue Dec 8 without t
 - **If a semifinal is still at the placeholder time on Dec 8,** it counts as tipped, so it isn't open. With nothing open on Dec 8 and no games stored for Dec 9, the 10 AM ET refresh downloads again and picks up the real times, if the NBA has posted them by then.
 - **Once the real times are stored,** the semifinals are open, and their lock run starts an hour before the first one. The refresh was try 1 of 4 and the lock run is try 2: a refresh never ends the day.
 
-A real time posted only after that 10 AM refresh isn't picked up automatically: run `nba update --save-now` once it's out.
+A real time posted only after that 10 AM refresh isn't picked up automatically: run `nba update` once it's out. It stores the real time, saves at once if the window is already open, and otherwise leaves the save to the job's run an hour before the tip. `--save-now` would save at once, possibly hours early, with an older injury report.
 
-The Cup final (Fri Dec 11, 8:00 PM ET) is stored by the first download after the semifinals, Dec 10's lock run. Dec 9 has no games but no refresh either, because Dec 10's games are stored and that day's run downloads.
+The Cup final (Fri Dec 11, 8:00 PM ET) is stored by the first download after the semifinals, Dec 10's lock run. Dec 9 has no games but no refresh either, because Dec 10's games are stored and that day's run downloads. If Dec 10's run doesn't happen (in 2026 the job was switched on only after Dec 10's games had tipped off), nothing downloads on Dec 11 either, because Dec 12's games are stored: run `nba update` on Dec 11, and the job saves the final from 7:00 PM ET.
 
 In the offseason (no game stored within 7 days), the refresh runs once a week instead, so the new season's schedule arrives on its own.
 
@@ -124,7 +124,7 @@ Every outcome goes into `data/auto/runs.jsonl`, and every run's output into `dat
 |---|---|
 | Two lock runs didn't save (stats.nba.com down at 6:30 and 6:45 PM ET) | `Dec 3 forecasts aren't saved yet: stats.nba.com didn't answer (5:30 PM CST and 5:45 PM CST). Next try 6:00 PM CST. To be sure, run nba update before 6:30 PM CST.` |
 | A lock run didn't save, and no automatic try can start 10 minutes or more before a game still to tip | The same notice, ending `No more automatic tries in time today: run nba update before ...` |
-| A lock run didn't save, and the next automatic try comes too late for a game (Christmas: a try at 11:50 AM ET fails, and the next can start only at 1:30 PM ET, in the 2:30 game's window) | `Dec 25 forecasts aren't saved yet: stats.nba.com didn't answer (10:50 AM CST). Next try 12:30 PM CST, too late for the 11:00 AM CST game: run nba update before 11:00 AM CST.` |
+| A lock run didn't save, and the next automatic try comes too late for a game (Christmas: the Mac wakes at 11:50 AM ET, that try fails, and the next can start only at 1:30 PM ET, in the 2:30 game's window) | `Dec 25 forecasts aren't saved yet: stats.nba.com didn't answer (10:50 AM CST). Next try 12:30 PM CST, too late for the 11:00 AM CST game: run nba update before 11:00 AM CST.` |
 | A recent game has no final score (Dec 2's MIN @ LAC, still being played) | `Nothing saved for Dec 3: MIN @ LAC (Dec 2) still has no final score. If it was postponed, saving stays blocked through Dec 5.` |
 | Saved, but the challenger missed games, or there was no current report | `Dec 3 saved, but margin2 missed 3 game(s) (...)` |
 | The check itself can't run (a broken import, a `config.yaml` that doesn't load, a crash) | `The automatic update can't run: <the error>. Details: data/auto/launchd.log.` |
@@ -167,7 +167,7 @@ The note promises a save only when the job looks able to make it. When the job m
 
 A held `nba update` also prints the job's status line when something needs a look, as `nba today` does. Even then, neither command saves by itself: otherwise `nba today` run just after midnight ET would save the new day's forecasts with the night's old injury report.
 
-Once the job has stopped for the day (all tries used, or a second failure), the note names the command that saves. After a stale game no command can save until the score is in, so the note names the game: `Not saved: MIN @ LAL (Dec 2) still has no final score. If it was postponed, saving stays blocked through Dec 5. Once the score is in, nba update saves tonight's forecasts.`
+Once the job has stopped for the day (all tries used, or a second failure), the note names the command that saves. After a stale game no command can save until the score is in, so the note names the game: `Not saved: MIN @ LAC (Dec 2) still has no final score. If it was postponed, saving stays blocked through Dec 5. Once the score is in, nba update saves tonight's forecasts.`
 
 With the job off (`nba auto remove`), both commands save exactly as before.
 

@@ -2,11 +2,21 @@
 
 Forecasts NBA regular-season games, playoff series and NBA Cup games, and shows them in a local dashboard. It runs entirely on a Mac using free data: stats.nba.com (via [`nba_api`](https://github.com/swar/nba_api)) and the NBA's official injury reports.
 
-![Dashboard: tonight's games with win chances, spreads, reasons and injuries](docs/images/dashboard-tonight.png)
+![Dashboard: Nov 28, 2026, after all five games, with win chances, spreads, reasons, injuries, the forecasts saved before tip-off and their grades](docs/images/dashboard-tonight.png)
+
+*Nov 28, 2026, after all five games (screenshot taken Dec 11, with results through Dec 2). The big numbers are the latest forecast. Three games had the margin model's forecast locked at 6:20 PM ET: each badge gives the forecast saved then, and the result is graded on it. The other two had tipped off by then, so they say `(not locked)`. Those forecasts came from the Phase 3 model, before the injury input was added, so Houston's badge says 72% under a card that shows 82%. See [How to read a game card](#how-to-read-a-game-card).*
+
+## How it was built
+
+Built with Claude Code, Anthropic's AI coding tool.
+
+I wrote the brief, set the goal and the testing standard, and approved each step.
+
+Claude Code drafted the plan and wrote the code, the tests and these docs.
 
 ## Results
 
-**Final test.** The 2024-25 to 2026-27 seasons were locked away from all tuning and scored once, after the model was finished: 2,924 games, through Nov 27, 2026.
+**Final test.** The 2024-25 to 2026-27 seasons were locked away from all model tuning and scored once, after the model was finished: 2,924 games, through Nov 27, 2026. Two Phase 6 Cup checks had already looked at most of these games (one used 2,729 of them), without changing the model. And 892 of them (2025-26 from Dec 23, 2025) were scored without injury reports. See notes 3 and 7 in [RESULTS](docs/RESULTS.md).
 
 | Model | Picks right | Brier (lower is better) | Spread error |
 |---|---|---|---|
@@ -31,7 +41,7 @@ Forecasts NBA regular-season games, playoff series and NBA Cup games, and shows 
 - **It takes over only by earning it live.** The agreed rule: once margin and margin2 have both been locked on at least 500 of the same games, and those games are graded, margin2 replaces margin as the main model if its Brier on them is lower. Otherwise it stays the challenger until an end-of-season look. The switch is a one-line edit of `config.yaml`; nothing switches automatically.
 
 **Playoff and Cup simulators:**
-- **Playoffs:** from a December 1 snapshot, the eventual champion had been given **24%** on average (2005–2018) and **17.5%** (2019–2023). An even split among 30 teams would give 3.3%.
+- **Playoffs:** from a December 1 snapshot, the eventual champion had been given **24%** on average (2006–2018) and **17.5%** (2019–2023). An even split among 30 teams would give 3.3%.
 - **Cup:** the knockout field and home teams worked out from group results match the NBA's real ones for all four Cups (2023–2026).
 
 All results, including what was tested and dropped, are in [docs/RESULTS.md](docs/RESULTS.md).
@@ -57,7 +67,23 @@ All results, including what was tested and dropped, are in [docs/RESULTS.md](doc
 
 | The Cup bracket and model health | On a phone |
 |---|---|
-| ![NBA Cup bracket, odds table, calibration and rolling Brier charts](docs/images/dashboard-cup-health.png) | ![The dashboard at phone width](docs/images/dashboard-phone.png) |
+| ![NBA Cup bracket and odds table, then model health: calibration and rolling Brier charts, validation scores, the final test and margin2's validation](docs/images/dashboard-cup-health.png) | ![The dashboard at phone width: Nov 28, 2026, down to Chicago's locked and graded card](docs/images/dashboard-phone.png) |
+
+*Both taken Dec 11, 2026, with results through Dec 2, so the Cup odds are from before the quarterfinals. The phone shows the same day as the screenshot above: Chicago's badge gives its saved 69%, under a card that shows 65%.*
+
+## How to read a game card
+
+Each card on the dashboard is one game. `nba today` prints the same forecasts as a table.
+
+- **Win chance:** each team's chance to win. The favourite's is in colour, and the bar shows the split. The line under each team's name gives its Elo rating, `home` for the home team and `B2B` on the second night of a back-to-back (both can show), then Elo's chance (`Elo says 61%`) and margin2's (`margin2 84%`).
+- **Spread:** how many points the favourite is predicted to win by, for example `HOU −11.9`.
+- **Projected score:** away–home, rounded so a favourite is never shown tied.
+- **Reasons:** the biggest parts of the spread, in points from the favourite's side, for example `+4.5 injuries`. Green helps the favourite; red works against it.
+- **Who's out:** regulars listed Out or Doubtful on the injury report, and the points each one costs his team. margin2's fold-out ("expected out") lists the players it rates at least 50% likely to sit.
+- **The locked badge:** `● locked before tip-off, 6:20 PM` means a forecast for this game was saved to the prediction log at that time (Eastern), before the game, and is never edited. When the card's numbers have changed since, the badge adds the saved ones. Houston's card for Nov 28, 2026 shows 82%, but its badge reads `● locked before tip-off, 6:20 PM: HOU 72% · HOU −7.5 · the numbers above are the latest forecast`. That forecast was made by the Phase 3 model, before the injury input was added (RESULTS note 5), so here the gap comes from the newer model.
+- **Finished games** are graded on the saved forecast: `✓ hit` or `✗ miss`. A game with no saved forecast says `(not locked)` and isn't graded. margin2's fold-out grades margin2's own saved forecast, and `nba today --date` grades a past day the same way.
+
+The scores above the cards and in the prediction log (Brier, spread error, calibration gap) are explained in the [RESULTS glossary](docs/RESULTS.md#what-the-scores-mean).
 
 ## Setup
 
@@ -65,21 +91,21 @@ Requires [uv](https://docs.astral.sh/uv/), which installs the right Python autom
 
 ```bash
 uv sync
-uv run nba update              # first run downloads 2004-05 to today: ~150 requests, about 15 minutes
-uv run nba injuries --backfill # optional: every injury report since 2019-20, about an hour the first time
-uv run nba dashboard           # opens http://127.0.0.1:8000 (this Mac only)
+uv run nba update              # first run downloads 2004-05 to today: ~135 requests, about 4 minutes
+uv run nba injuries --backfill # every injury report since 2019-20, about an hour the first time; margin2's sit chances and the injury backtests are built from them
 uv run nba auto install        # optional, macOS: save each day's forecasts automatically (see below)
+uv run nba dashboard           # opens http://127.0.0.1:8000 (this Mac only); runs until Ctrl-C
 ```
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `nba update` | Downloads anything new, runs the data checks, fetches the newest injury report, and locks today's forecasts from every model |
-| `nba today` | Today's games: pick, win chance (and Elo's and margin2's), spread, projected score, reasons, who's out. `--model margin2` shows margin2's picks, reasons and expected-out lists |
+| `nba update` | Downloads anything new, runs the data checks, fetches the newest injury report, and locks today's forecasts from every model (while the automatic update is on: only inside its window, or with `--save-now`) |
+| `nba today` | Today's games: pick, win chance (and Elo's and margin2's), spread, projected score, reasons, who's out. Like `nba update`, it also saves today's forecasts for games that haven't tipped off, unless the automatic update is on (then it only shows them). `--date` shows another day but still saves today's. `--model margin2` shows margin2's picks, reasons and expected-out lists |
 | `nba playoffs` | Odds to make the playoffs, reach each round and win the title (`--backtest` scores the simulator on past seasons) |
-| `nba cup` | NBA Cup group standings, the knockout field and each team's odds (`--backtest` replays the 2023–2025 Cups) |
-| `nba dashboard` | The dashboard in a browser tab |
+| `nba cup` | NBA Cup group standings, the knockout field and each team's odds (`--backtest` replays the 2023–2025 Cups; 2024 and 2025 are test seasons: see note 3 in RESULTS) |
+| `nba dashboard` | The dashboard (titled Courtside) in a browser tab |
 | `nba log` | How the forecasts locked before tip-off have done (`--model elo` or `--model margin2`). For margin and margin2 it adds their head-to-head on the games both locked, and where the switch rule stands |
 | `nba backtest` | Scores the margin model (or `--model elo`, `--model margin2`) against benchmarks, runs the no-peeking check, saves a calibration chart, logs the run. margin2 takes seasons up to 2023-24 only and refuses `--final-test` |
 | `nba inputs` | Adds the margin model's inputs one at a time and shows what each contributed, plus the injury report vs hindsight comparison |
@@ -87,9 +113,9 @@ uv run nba auto install        # optional, macOS: save each day's forecasts auto
 | `nba odds FILE.csv` | Imports Vegas lines you downloaded yourself, as a backtest benchmark |
 | `nba tune` | Searches Elo settings on the tuning seasons |
 | `nba status`, `nba check`, `nba games LAL` | What's stored, the data checks, and a team's recent games to compare with nba.com |
-| `nba auto install`, `nba auto status`, `nba auto remove` | The automatic update (macOS): turn it on, see what it did today and will do next, turn it off. `nba auto run --dry-run` shows what a check would decide now (`--at` for another time) |
+| `nba auto install`, `nba auto status`, `nba auto remove` | The automatic update (macOS): turn it on, see what it did today and will do next, turn it off. `nba auto run --dry-run` shows what a check would decide now (`--at 2026-12-04T23:00:00Z` for another moment, in UTC) |
 
-Run each one with `uv run`, for example `uv run nba today`.
+Run each one with `uv run`, for example `uv run nba today`. The automatic update's notices and some messages print a plain `nba ...` command. To make those work as typed, run `mkdir -p ~/.local/bin && ln -s "$PWD/.venv/bin/nba" ~/.local/bin/nba` once from the project folder (`~/.local/bin` must be on your PATH). That runs the project's own environment, with the package versions `uv.lock` pins; `uv tool install` would build a separate one.
 
 **Run times.** `nba update` and `nba today` take about 40 seconds and up to about 1.9 GB of memory, against about 10 seconds and 0.9 GB before margin2. Elo and margin are locked about 9 seconds in; margin2 is locked when its own build finishes, in the same run, and if it fails the other two are locked all the same. On the dashboard, margin2's numbers fill in about 30–50 seconds after new data, and nothing else waits for them. `nba backtest --model margin2` takes 3–4 minutes.
 
@@ -100,7 +126,7 @@ Run each one with `uv run`, for example `uv run nba today`.
 - **When it runs.** launchd starts a check every 15 minutes. A check reads the schedule from the database and almost always just waits. An hour before the first game of the day that still needs saving (never before 8 AM Eastern), it runs what `nba update` does: download, data checks, the injury report, then the models, saving every game of the day that hasn't tipped off.
 - **The injury report.** It saves once a report published in the last hour is in. If none is, it tries again 15 minutes later, and at its last chance before tip-off it saves anyway and says so.
 - **Limits.** At most 4 tries a day, at least 10 minutes apart. The day's tries end early at midnight Eastern, when a recent game has no final score, or when a second run fails its data checks, finds the download wrong or crashes.
-- **Days without games.** When neither today nor tomorrow has a game stored, it downloads once from 10 AM Eastern, so a game added to the schedule (an NBA Cup knockout game, say) isn't missed. The day before a game day it doesn't: that day's own run downloads. In the offseason it downloads once a week.
+- **Days without games.** When today has nothing left to save (no games, every game saved or started, or only games at the NBA's 12:00 AM placeholder time) and tomorrow has no game stored, it downloads once from 10 AM Eastern, unless something was downloaded since midnight, so a game added to the schedule (an NBA Cup knockout game, say) isn't missed. The day before a game day it doesn't: that day's own run downloads. So a game added to an off day just before a game day is stored only by the run of the game day before it; if that run didn't happen (the job was off, say), run `nba update` on the off day. In the offseason it downloads once a week.
 - **Only committed code.** A run starts only when `src`, `config.yaml`, `pyproject.toml` and `uv.lock` are committed on `main`, so a half-edited file never makes a saved forecast.
 - **Quiet unless something needs a look.** A macOS notification appears, at most once a day for each kind, when the day's forecasts still aren't saved after two tries (or after one, when the next try would come too late for a game), when a missing final score or uncommitted code blocks saving, when a save had no current injury report or margin2 missed games, or when the job can't run. `nba auto status` shows the day in full; `nba status`, `nba today` and the dashboard's sidebar show one line. Everything it writes is in `data/auto/`: leave that folder in place while the job is on.
 - **Manual commands while it's on.** `nba today` shows the forecasts but doesn't save them: it says when the job will, or, when the job may not (no check lately, a failed check, uncommitted code, its tries over for the day), why and which command saves now. `nba update` saves only inside the job's window, or at once with `--save-now`. `nba auto remove` turns the job off, and both commands save as before.
@@ -117,9 +143,9 @@ On install, macOS may ask to allow a background item (it can show as python3.12)
   - The tests scramble future results and check that no earlier forecast moves, and a deliberately cheating model in the tests gets caught.
   - A no-peeking check runs on real data with every `nba backtest`: the future is scrambled after two cutoffs (for margin2, every result from each cutoff on is deleted and margin2 rebuilt).
 - **Locked test seasons.** 2024-25 to 2026-27 were refused by `nba backtest` until the one-time `--final-test` at the end. margin2 is never backtested on them: its test is the live prediction log.
-- **Decisions made on the tuning seasons.** Every input and setting was kept only if it improved 2005–2018. Validation (2019–2023) was shown alongside and used to choose between model versions.
-- **Experiment log.** Every backtest and tuning run is appended to [`reports/experiments.csv`](reports/experiments.csv).
-- **Injuries without hindsight.** Forecasts use only the injury report published 30+ minutes before tip-off. Using who actually sat would have overstated the gain by about a quarter, and that was measured.
+- **Decisions made on the tuning seasons.** Every input and setting was kept only if it improved the tuning seasons (2005–2018 for Elo; 2006–2018 for the margin model, whose first season only trains it). Validation (2019–2023) was shown alongside and used to choose between model versions.
+- **Experiment log.** Every `nba backtest` run is appended to [`reports/experiments.csv`](reports/experiments.csv), and so is the result each `nba tune` and `nba inputs` run chose (their full tables are in `reports/`). The season and Cup simulator backtests save their own tables.
+- **Injuries without hindsight.** Forecasts use only the injury report published 30+ minutes before tip-off. Using who actually sat would have overstated the gain by about a third (0.0026 against 0.0020), so about a quarter of the gain it shows isn't real; that was measured.
 - **Prediction log.** Forecasts are saved before tip-off, never edited, and graded once the game ends.
 
 ## How the data stays trustworthy
@@ -158,7 +184,7 @@ tests/           # model math, no-peeking checks, tiebreakers, parsers, dashboar
 ## Docs
 
 - **[docs/RESULTS.md](docs/RESULTS.md):** every result, and what was tried and dropped.
-- **[docs/walkthroughs/](docs/walkthroughs/):** what each phase built and found, in plain English, [how margin2 came about](docs/walkthroughs/phase-8-margin2.md) and [how the automatic update decides](docs/walkthroughs/automatic-update.md).
+- **[docs/walkthroughs/](docs/walkthroughs/):** what each phase built and found, in plain English, [how margin2 came about](docs/walkthroughs/phase-8-margin2.md) and [how the automatic update decides](docs/walkthroughs/automatic-update.md). Read RESULTS first, then phases 1 to 8 in order, then the automatic update; each phase's walkthrough keeps the numbers of its time.
 - **[PLAN.md](PLAN.md):** the plan this was built from.
 - **[BACKLOG.md](BACKLOG.md):** ideas for later.
 
@@ -175,7 +201,7 @@ tests/           # model math, no-peeking checks, tiebreakers, parsers, dashboar
 uv run pytest
 ```
 
-618 tests, about 60–70 seconds (measured at low priority on one thread). They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network. The automatic update's tests use a fake launchctl, a fake clock and fake child runs: no test installs a job, shows a notification or starts a download. The 16 dashboard page tests run the page's JavaScript in [Node](https://nodejs.org/), and skip if it isn't installed.
+628 tests, about 60–70 seconds (measured at low priority on one thread). They use small hand-made examples, a fake stats.nba.com and a simulated league, so they never touch the network. The automatic update's tests use a fake launchctl, a fake clock and fake child runs: no test installs a job, shows a notification or starts a download. The 20 dashboard page tests run the page's JavaScript in [Node](https://nodejs.org/), and skip if it isn't installed.
 
 Three more tests are opt-in. They rebuild margin2 from the real database, through a read-only connection, and check that it matches the research forecasts and that the margin model's forecasts haven't moved. They take a minute or two, and they compare against the reference files in the git-ignored `research/` folder, so they skip without it:
 

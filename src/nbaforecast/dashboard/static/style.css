@@ -102,7 +102,8 @@ nav a small{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--
 .sys .warn{color:var(--amber)} .sys .bad{color:var(--red)}
 .sys .dim{color:var(--faint);opacity:.7}
 .empty{color:var(--faint);font-family:var(--mono);font-size:12.5px;padding:18px;text-align:center;border:1px dashed var(--line2);border-radius:12px}
-.lock{color:var(--green)} .final{color:var(--text)}
+.lock{color:var(--green)} .final{color:var(--text)} .unlocked{color:var(--faint)}
+.lock .pick{white-space:nowrap}   /* the saved forecast in the badge, "HOU 72% · HOU −7.5", on one line */
 .note{color:var(--faint);font-family:var(--mono);font-size:11.5px;margin-top:8px}
 .scores{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
 .scores div{border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-family:var(--mono);font-size:12px;color:var(--muted)}
@@ -152,6 +153,7 @@ details.chal summary{cursor:pointer;color:var(--violet);list-style:none}
 details.chal summary::-webkit-details-marker{display:none}
 details.chal summary::before{content:"▸ ";color:var(--faint)}
 details.chal[open] summary::before{content:"▾ "}
+details.chal[open]{border-bottom:1px dashed var(--line);padding-bottom:8px}   /* its saved forecast and grade end here */
 details.chal .chs{color:var(--text)}
 details.chal .meta{border-top:0;padding-top:6px}
 details.chal .note{margin-top:6px}

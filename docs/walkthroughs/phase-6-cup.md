@@ -2,14 +2,17 @@
 
 What got built, how it checks out against the real Cup, and what three past tournaments can and can't tell us.
 
+*The numbers in this walkthrough are from when Phase 6 was built (Nov 2026); [RESULTS.md](../RESULTS.md) has the current ones.*
+
 ## Try it
 
 ```bash
 uv run nba cup                 # group standings (Cup rules), the knockout field, each team's odds
-uv run nba cup --backtest      # replay the 2023, 2024 and 2025 Cups (a couple of minutes)
 uv run nba dashboard           # the new "NBA Cup knockout bracket" section
 uv run pytest                  # 120 tests, no network needed
 ```
+
+`nba cup --backtest` replays the 2023, 2024 and 2025 Cups (a couple of minutes). It isn't in this list because it overwrites `reports/cup_backtest.csv` and looks at two test seasons again (see note 3 in [RESULTS](../RESULTS.md)).
 
 ## This year's Cup (as of Nov 28, 2026)
 
@@ -91,7 +94,7 @@ Ties are broken in this order:
 ### Do teams run up the score in Cup games?
 The plan said to widen the noise if Cup margins swing more than normal games.
 
-**Measured on 2023–2026:** how far actual margins landed from the model's prediction.
+**Measured on 2023-24 to 2026-27:** how far actual margins landed from the model's prediction. Three of those four seasons are test seasons, so this used 2,729 of the final test's games before the final test was run (see note 3 in [RESULTS](../RESULTS.md)); it changed nothing.
 
 | Games | Count | Spread of misses |
 |---|---|---|
@@ -113,11 +116,13 @@ For each past Cup, two snapshots:
 
 **The champions, and the odds they had when the knockouts started:**
 
-| Cup | Champion | Odds | Rank among the 8 | Favourite |
-|---|---|---|---|---|
-| 2023 | Lakers | 9% | 7th | Boston (30%) |
-| 2024 | Bucks | 7% | 7th | OKC (28%) |
-| 2025 | Knicks | 14% | 2nd | OKC (50%) |
+| Cup | Champion | Odds |
+|---|---|---|
+| 2023 | Lakers | 8% |
+| 2024 | Bucks | 7% |
+| 2025 | Knicks | 16% |
+
+Equal odds would give each of the 8 teams 12.5%. Each figure comes from 4,000 simulated tournaments, so it is good to about half a point.
 
 **The honest read:**
 - **Group stage:** a little better than chance at picking quarterfinalists. Four games per team is close to a coin toss.
