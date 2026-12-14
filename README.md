@@ -4,7 +4,7 @@ Forecasts NBA regular-season games, playoff series and NBA Cup games, and shows 
 
 ![Dashboard: Nov 28, 2026, after all five games, with win chances, spreads, reasons, injuries, the forecasts saved before tip-off and their grades](docs/images/dashboard-tonight.png)
 
-*Nov 28, 2026, after all five games (screenshot taken Dec 11, with results through Dec 2, in the page's earlier layout: the cards' small print and the numbers above them now read as [How to read a game card](#how-to-read-a-game-card) describes, a How it works list sits above the cards, and the menu follows the page's order). The big numbers are the latest forecast. Three games had the margin model's forecast locked at 6:20 PM ET: each badge gives the forecast saved then, and the result is graded on it. The other two had tipped off by then, so they say `(not locked)`. Those forecasts came from the Phase 3 model, before the injury input was added, so Houston's badge says 72% under a card that shows 82%. See [How to read a game card](#how-to-read-a-game-card).*
+*Nov 28, 2026, after all five games (screenshot taken Dec 14, with results through Dec 13). The big numbers are the latest forecast. Three games had the margin model's forecast locked at 6:20 PM ET: each badge gives the forecast saved then, and the result is graded on it. The other two had tipped off by then, so they say `(not locked)`. Those forecasts came from the Phase 3 model, before the injury input was added, so Houston's badge says 72% under a card that shows 82%. See [How to read a game card](#how-to-read-a-game-card).*
 
 ## Start here
 
@@ -78,9 +78,9 @@ All results, including what was tested and dropped, are in [docs/RESULTS.md](doc
 
 | The Cup bracket and model health | On a phone |
 |---|---|
-| ![NBA Cup bracket and odds table, then model health: calibration and rolling Brier charts, validation scores, the final test and margin2's validation](docs/images/dashboard-cup-health.png) | ![The dashboard at phone width: Nov 28, 2026, down to Chicago's locked and graded card](docs/images/dashboard-phone.png) |
+| ![NBA Cup: Boston the champion, the bracket with every knockout score, and each team's odds from before the knockouts next to how far it got; then model health: calibration and rolling Brier charts, validation scores, the final test and margin2's validation](docs/images/dashboard-cup-health.png) | ![The dashboard at phone width: Nov 28, 2026, down to Chicago's locked and graded card](docs/images/dashboard-phone.png) |
 
-*Both taken Dec 11, 2026, with results through Dec 2, so the Cup odds are from before the quarterfinals, in the Cup panel's earlier layout: it now shows the real knockout scores and the champion. The phone shows the same day as the screenshot above, in the cards' and the menu's earlier layout (the menu now shows all five sections, with short labels): Chicago's badge gives its saved 69%, under a card that shows 65%.*
+*Both taken Dec 14, 2026, with results through Dec 13. The Cup is over, so its panel leads with the champion and the real scores, and the odds table keeps the odds from before the knockouts. The phone shows the same day as the screenshot above: Chicago's badge gives its saved 69%, under a card that shows 65%.*
 
 ## How to read a game card
 
