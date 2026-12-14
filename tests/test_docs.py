@@ -62,6 +62,8 @@ def problem_with(words: list[str]) -> str | None:
     while hasattr(command, "commands"):   # `nba`, then `nba auto`: the next word names a command
         if not rest:
             return "no command named"
+        if rest[0] == "--help":   # `nba --help`, `nba auto --help`: every level has its help
+            return None
         name = rest.pop(0)
         if name not in command.commands:
             return f"no command {name!r}"
