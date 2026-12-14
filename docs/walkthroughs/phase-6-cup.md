@@ -140,6 +140,7 @@ All rows are in `reports/cup_backtest.csv`.
   - the likeliest finalist pair from each conference
   - a "most likely champion" card
   - a heat-mapped odds table
+  - *Changed in Dec 2026:* the semifinal column now shows the likeliest matchup (the likelier winner of each quarterfinal), since the two likeliest finalists from a conference can meet in a quarterfinal. Once a knockout game is played, the section shows its real score, then leads with the champion once the final is played, and the odds table keeps the odds from before the knockouts, with how far each team got.
 - **On the days themselves:** Cup knockout games already appear in `nba today` (tagged "Cup") with that day's injury report, and they're locked to the prediction log like any other game.
 
 ## Problems found along the way

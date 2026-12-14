@@ -3,10 +3,12 @@
 It includes games with no score yet, the case that once crashed the log endpoint.
 """
 
+import asyncio
 import hashlib
 import json
 import re
 import sqlite3
+import xml.etree.ElementTree as ET
 from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -16,7 +18,7 @@ import pytest
 from conftest import synthetic_games
 
 from nbaforecast import forecast
-from nbaforecast.config import EloSettings, Margin2Settings, MarginSettings, Splits, load_config
+from nbaforecast.config import EloSettings, Margin2Settings, MarginSettings, SimSettings, Splits, load_config
 from nbaforecast.data import store
 from nbaforecast.dashboard import server
 
@@ -69,6 +71,49 @@ def test_every_element_the_page_looks_up_is_in_index_html():
     in_page = {name for names in re.findall(r'class="([^"]+)"', html) for name in names.split()}
     assert not classes - drawn - in_page, f"app.js fills classes index.html doesn't have: {classes - drawn - in_page}"
     assert {"odds-model", "health-model"} <= classes - drawn
+
+
+def get(path: str) -> tuple[int, dict[str, str], bytes]:
+    """GET `path` from the dashboard app as a browser would, with no server running (and no warm-up):
+    the status, the headers and the body."""
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+             "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"", "headers": [],
+             "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8000)}
+    sent = []
+
+    async def run():
+        done, asked = asyncio.Event(), []
+
+        async def receive():   # the request, then the browser going away once the answer is sent
+            if not asked:
+                asked.append(True)
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await done.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                done.set()
+
+        await asyncio.wait_for(server.app(scope, receive, send), timeout=10)
+
+    asyncio.run(run())
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], {k.decode(): v.decode() for k, v in start["headers"]}, body
+
+
+def test_the_browser_tab_gets_an_icon():
+    # index.html links the icon, and /favicon.ico, which browsers ask for on their own, answers with it too
+    # instead of a 404.
+    icon = (server.STATIC / "favicon.svg").read_bytes()
+    assert ET.fromstring(icon).tag == "{http://www.w3.org/2000/svg}svg"
+    for path in ("/favicon.ico", "/static/favicon.svg"):
+        status, headers, body = get(path)
+        assert status == 200 and headers["content-type"].startswith("image/svg+xml") and body == icon, path
+    status, _, page = get("/")
+    assert status == 200 and b'<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">' in page
 
 
 def test_tonight_has_forecasts_and_reasons(fake_db):
@@ -152,6 +197,87 @@ def test_showing_the_saved_forecasts_writes_nothing_to_the_prediction_log(fake_d
                    server.challenger(fake_db), server.challenger(before_day), server.log(), server.status()):
         json.dumps(answer, allow_nan=False)
     assert log_state(db) == state and state[0] == 12   # elo's and margin's five, margin2's two
+
+
+def test_each_forecast_says_whose_side_its_reasons_are_told_from(fake_db, monkeypatch):
+    # The cards' "Why BOS:" names the favourite of the forecast the reasons belong to: by the sign of
+    # its own margin, as every model's reasons() decides it. So margin2's fold-out can name the other team.
+    margin = server._models()["margin"]
+    raw = margin.predictions.set_index("game_id")["home_margin"]   # before rounding
+    games = server.tonight(fake_db)["games"]
+    assert len(games) == 5 and all(g["reasons_side"] == ("home" if raw[g["game_id"]] >= 0 else "away") for g in games)
+    # margin2 made up as margin's forecasts turned around: each game's reasons are told from the other side.
+    preds = margin.predictions
+    flipped = preds.assign(home_margin=-preds["home_margin"], home_prob=1 - preds["home_prob"],
+                           s_home=0.0, s_pbox=0.0, s_ppm=0.0, s_fast=0.0, s_elo=0.0, injury_points=0.0)
+    fc = forecast.ModelForecast("margin2", flipped, Margin2Settings(groups=server.load_config().margin.groups),
+                                margin.last_result_date, margin.home_court_points, float("nan"))
+    monkeypatch.setattr(server, "_margin2", lambda: (fc, None))
+    challenger = server.challenger(fake_db)
+    views = {g["game_id"]: g for g in challenger["games"]}
+    assert challenger["available"] and len(views) == 5
+    assert all(views[g["game_id"]]["reasons_side"] == {"home": "away", "away": "home"}[g["reasons_side"]] for g in games)
+    json.dumps(challenger, allow_nan=False)
+
+
+# --- the head-to-head as the page shows it: each day it left out, and why --------------------------
+
+def save(conn, model: str, game_id: str, at: str) -> None:
+    """A made-up forecast of `model` for this stored game, saved at `at` (UTC)."""
+    conn.execute("INSERT INTO predictions SELECT game_id, ?, ?, tip_utc, game_date, home_team_id, away_team_id, "
+                 "0.6, 2.5, 112, 109, NULL, '{}' FROM games WHERE game_id = ?", (model, at, game_id))
+
+
+def test_the_head_to_head_names_each_day_it_left_out(fake_db):
+    # Games both models saved more than 15 minutes apart (in different runs, so maybe from different
+    # data) are left out of the head-to-head. /api/log says which days, which model saved later and
+    # by how much, from the same pairs and the same test as forecast.head_to_head, so the days add up
+    # to its count. 15 minutes apart exactly is still one run.
+    db = server.load_config().database
+    before = (date.fromisoformat(fake_db) - timedelta(days=1)).isoformat()
+    with closing(sqlite3.connect(db)) as conn, conn:
+        today = [r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE model = 'margin' AND game_date = ? "
+                                            "ORDER BY game_id", (fake_db,))]   # margin saved them at 12:00:00
+        played = [r[0] for r in conn.execute("SELECT game_id FROM games WHERE game_date = ? AND status = 'final' "
+                                             "ORDER BY game_id", (before,))]
+        assert len(today) == 5 and len(played) >= 4
+        # margin2: 42 min 24 s later twice, 15 min later (one run), 15 min 1 s later, and 20 minutes earlier.
+        for gid, clock in zip(today, ("12:42:24", "12:42:24", "12:15:00", "12:15:01", "11:40:00")):
+            save(conn, "margin2", gid, f"{fake_db}T{clock}Z")
+        # The day before: two saved in one run (now graded), one 3 h 5 min apart, one saved by margin only.
+        for gid in played[:4]:
+            save(conn, "margin", gid, f"{before}T12:00:00Z")
+        for gid, clock in zip(played[:3], ("12:00:41", "12:00:41", "15:05:00")):
+            save(conn, "margin2", gid, f"{before}T{clock}Z")
+    state = log_state(db)
+    with closing(store.connect(db)) as conn:
+        h2h = server._head_to_head(conn, "margin", "margin2")
+        assert not conn.in_transaction   # its read transaction is over
+        plain = forecast.head_to_head(conn, "margin", "margin2")
+        conn.execute("BEGIN")
+        server._head_to_head(conn, "margin", "margin2")
+        assert conn.in_transaction   # a caller's own transaction is left to the caller
+        conn.rollback()
+    days = h2h.pop("apart_days")
+    assert days == [
+        {"date": fake_db, "games": 1, "later": "margin", "earlier": "margin2", "min_seconds": 1200, "max_seconds": 1200},
+        {"date": fake_db, "games": 3, "later": "margin2", "earlier": "margin", "min_seconds": 901, "max_seconds": 2544},
+        {"date": before, "games": 1, "later": "margin2", "earlier": "margin", "min_seconds": 11100, "max_seconds": 11100}]
+    assert sum(d["games"] for d in days) == plain["apart"] == 5
+    assert (plain["games"], plain["pending"], plain["only_a"], plain["only_b"]) == (2, 1, 1, 0)
+    # The numbers are forecast's, the line the one `nba log` prints, and its count of left-out games the same.
+    assert h2h.pop("line") == forecast.head_to_head_line(plain) and h2h.pop("same_run_minutes") == 15
+    assert h2h == plain and "; 5 locked in different runs (left out)" in forecast.head_to_head_extras(plain)
+    sent = server.log()["head_to_head"]
+    assert sent["apart_days"] == days and sent["line"] == forecast.head_to_head_line(plain) and sent["apart"] == 5
+    json.dumps(server.log(), allow_nan=False)
+    assert log_state(db) == state   # it only read
+
+
+def test_a_head_to_head_with_nothing_shared_leaves_out_no_days(fake_db):
+    with closing(store.connect(server.load_config().database)) as conn:
+        h2h = server._head_to_head(conn, "margin", "margin2")
+    assert h2h["apart_days"] == [] and h2h["apart"] == 0 and h2h["games"] == 0 and h2h["only_a"] == 5
 
 
 # --- margin2 on a database without player box scores, and what invalidates the cache --------------
@@ -245,3 +371,161 @@ def test_status_carries_the_automatic_updates_row(fake_db, monkeypatch):
 
     monkeypatch.setattr(autorun_status, "summary", broken)
     assert server.status()["autorun"] == {"state": "unknown"}   # the page shows that; the endpoint never fails
+
+
+# --- the NBA Cup panel: a small league whose 2026 Cup goes as the real one did ---------------------
+
+# abbreviation: (team id, name). Three groups of three in each conference (the real Cup has five
+# teams a group), so the group winners and the wild card are the real 2026 field.
+CUP_TEAMS = {
+    "DET": (1610612765, "Detroit Pistons"), "BOS": (1610612738, "Boston Celtics"), "NYK": (1610612752, "New York Knicks"),
+    "ATL": (1610612737, "Atlanta Hawks"), "MIA": (1610612748, "Miami Heat"), "CHI": (1610612741, "Chicago Bulls"),
+    "PHI": (1610612755, "Philadelphia 76ers"), "TOR": (1610612761, "Toronto Raptors"), "ORL": (1610612753, "Orlando Magic"),
+    "DAL": (1610612742, "Dallas Mavericks"), "SAS": (1610612759, "San Antonio Spurs"),
+    "LAL": (1610612747, "Los Angeles Lakers"), "POR": (1610612757, "Portland Trail Blazers"),
+    "GSW": (1610612744, "Golden State Warriors"), "DEN": (1610612743, "Denver Nuggets"),
+    "MEM": (1610612763, "Memphis Grizzlies"), "PHX": (1610612756, "Phoenix Suns"), "OKC": (1610612760, "Oklahoma City Thunder"),
+}
+# Each group: the winner beats the other two by `by` points, the runner-up beats the third by `then`.
+# The winners' margins seed them (DET, ATL, PHI; DAL, POR, MEM), and BOS and SAS are the best runners-up.
+CUP_GROUPS = [("East Group A", "DET", "BOS", "NYK", 20, 18), ("East Group B", "ATL", "MIA", "CHI", 12, 3),
+              ("East Group C", "PHI", "TOR", "ORL", 6, 2), ("West Group A", "DAL", "SAS", "LAL", 20, 18),
+              ("West Group B", "POR", "GSW", "DEN", 12, 3), ("West Group C", "MEM", "PHX", "OKC", 6, 2)]
+# The real 2026 knockout games, in date order: game id, date, home, away, points, arena, city.
+CUP_KNOCKOUTS = [
+    ("0022601202", "2026-12-04", "ATL", "PHI", 107, 98, "State Farm Arena", "Atlanta"),
+    ("0022601203", "2026-12-04", "DAL", "SAS", 122, 129, "American Airlines Center", "Dallas"),
+    ("0022601201", "2026-12-05", "DET", "BOS", 103, 117, "Little Caesars Arena", "Detroit"),
+    ("0022601204", "2026-12-05", "POR", "MEM", 88, 102, "Moda Center", "Portland"),
+    ("0022601229", "2026-12-08", "ATL", "BOS", 97, 111, "State Farm Arena", "Atlanta"),
+    ("0022601230", "2026-12-08", "MEM", "SAS", 91, 109, "FedExForum", "Memphis"),
+    ("0062600001", "2026-12-11", "BOS", "SAS", 94, 84, "Hinkle Fieldhouse", "Indianapolis"),
+]
+
+
+def cup_game(game_id, day, home, away, home_pts, away_pts, played=True, stage="group", group=None, arena=None, city=None):
+    """One 2026 Cup game as the games table stores it (the final: game type cup_final, at a neutral site)."""
+    return {"game_id": game_id, "season": 2026, "game_date": day, "tip_utc": f"{day}T23:30:00Z",
+            "game_type": "cup_final" if stage == "final" else "regular", "status": "final" if played else "scheduled",
+            "home_team_id": CUP_TEAMS[home][0], "away_team_id": CUP_TEAMS[away][0],
+            "home_pts": home_pts if played else None, "away_pts": away_pts if played else None,
+            "overtime_periods": 0 if played else None, "neutral_site": int(stage == "final"),
+            "arena_name": arena, "arena_city": city, "cup_stage": stage, "cup_group": group}
+
+
+def cup_league(db, played: int, groups_done: bool = True, sims: int = 2000):
+    """A small league in a new database at `db`: 2024 and 2025 for the margin model to train on,
+    then 2026, whose Cup goes as the real one did, with its first `played` knockout games final
+    (of 7, the final last). As on the real schedule, a round's games are on it once the round
+    before is over. groups_done=False leaves the last group game unplayed and no knockout game on
+    the schedule. Returns the config, with `sims` simulated Cups."""
+    league = synthetic_games(seasons=(2024, 2025, 2026), teams=len(CUP_TEAMS), days=30)
+    real = dict(zip(sorted(set(league.home_team_id)), (tid for tid, _ in CUP_TEAMS.values())))
+    league = league.assign(home_team_id=league.home_team_id.map(real), away_team_id=league.away_team_id.map(real))
+    rows = []
+    for k, (group, first, second, third, by, then) in enumerate(CUP_GROUPS):
+        for j, (day, home, away, margin) in enumerate((("2026-11-20", first, second, by), ("2026-11-22", third, first, -by),
+                                                       ("2026-11-24", second, third, then))):
+            unplayed = not groups_done and k == len(CUP_GROUPS) - 1 and j == 2
+            rows.append(cup_game(f"00226090{3 * k + j:02d}", day, home, away, 100 + max(margin, 0),
+                                 100 + max(-margin, 0), played=not unplayed, group=group))
+    on_schedule = 0 if not groups_done else 4 if played < 4 else 6 if played < 6 else 7
+    for n, (game_id, day, home, away, home_pts, away_pts, arena, city) in enumerate(CUP_KNOCKOUTS[:on_schedule]):
+        rows.append(cup_game(game_id, day, home, away, home_pts, away_pts, played=n < played,
+                             stage="final" if n == 6 else "knockout", arena=arena, city=city))
+    conn = store.connect(db)
+    store.upsert(conn, "games", pd.concat([league, pd.DataFrame(rows)], ignore_index=True), ["game_id"])
+    store.upsert(conn, "team_seasons", pd.DataFrame([{"season": 2026, "team_id": tid, "team_abbr": abbr, "team_name": name}
+                                                     for abbr, (tid, name) in CUP_TEAMS.items()]), ["season", "team_id"])
+    conn.close()
+    return replace(load_config(), database=db, elo=EloSettings(1500, 20, 80, 0.33, 26.8, 0.5), main_model="margin",
+                   margin=MarginSettings(groups=("home", "strength", "rest", "elo"), train_seasons=3),
+                   simulator=SimSettings(sims, 2.0))
+
+
+def cup_answer(folder, played: int, today: str, groups_done: bool = True, sims: int = 2000) -> dict:
+    """/api/cup on a new cup_league (in `folder`) on Eastern date `today`, as the endpoint sends it."""
+    cfg = cup_league(folder / "nba.sqlite", played, groups_done, sims)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(server, "load_config", lambda: cfg)
+        patch.setattr(forecast, "eastern_today", lambda now_utc=None: date.fromisoformat(today))
+        server._cache.clear()
+        try:
+            return json.loads(json.dumps(server.cup(), allow_nan=False))
+        finally:
+            server._cache.clear()
+
+
+@pytest.fixture(scope="module")
+def cup_answers(tmp_path_factory):
+    """/api/cup at each stage of the small league's 2026 Cup: with one group game left (fewer
+    simulations: each replays the group stage), the morning the knockouts began (Dec 4), after
+    that day's two quarterfinals, and after the final."""
+    answer = lambda played, today, **kw: cup_answer(tmp_path_factory.mktemp("cup"), played, today, **kw)
+    return {"groups": answer(0, "2026-11-24", groups_done=False, sims=200), "before": answer(0, "2026-12-04"),
+            "under way": answer(2, "2026-12-04"), "over": answer(7, "2026-12-13")}
+
+
+def test_before_the_knockouts_the_cup_has_its_bracket_and_quarterfinals_to_play(cup_answers):
+    cup = cup_answers["before"]
+    pairs = {c: [[side["team"] for side in pair] for pair in b["quarters"]] for c, b in cup["bracket"].items()}
+    assert pairs == {"East": [["DET", "BOS"], ["ATL", "PHI"]], "West": [["DAL", "SAS"], ["POR", "MEM"]]}
+    # The quarterfinals are on the schedule, with no score and no winner yet: the odds are today's.
+    assert [(g["round"], g["conference"], g["date"], g["away"]["team"], g["home"]["team"], g["arena"])
+            for g in cup["knockouts"]] == [
+        ("QF", "East", "2026-12-04", "PHI", "ATL", "State Farm Arena"),
+        ("QF", "West", "2026-12-04", "SAS", "DAL", "American Airlines Center"),
+        ("QF", "East", "2026-12-05", "BOS", "DET", "Little Caesars Arena"),
+        ("QF", "West", "2026-12-05", "MEM", "POR", "Moda Center")]
+    assert all(g["status"] == "scheduled" and g["winner"] is None and g["home"]["pts"] is None
+               and g["away"]["pts"] is None for g in cup["knockouts"])
+    assert cup["odds_as_of"] is None and cup["over"] is False and cup["group_games"] == {"played": 18, "total": 18}
+    assert len(cup["contenders"]) == 8 and sum(c["champion"] for c in cup["contenders"]) == pytest.approx(1, abs=0.001)
+
+
+def test_the_knockout_games_carry_their_round_score_and_winner(cup_answers):
+    games = cup_answers["over"]["knockouts"]
+    # A team's first knockout game is its quarterfinal, its second its semifinal.
+    assert [(g["round"], g["conference"], g["away"]["team"], g["home"]["team"], g["winner"]) for g in games] == [
+        ("QF", "East", "PHI", "ATL", "ATL"), ("QF", "West", "SAS", "DAL", "SAS"), ("QF", "East", "BOS", "DET", "BOS"),
+        ("QF", "West", "MEM", "POR", "MEM"), ("SF", "East", "BOS", "ATL", "BOS"), ("SF", "West", "SAS", "MEM", "SAS"),
+        ("final", None, "SAS", "BOS", "BOS")]
+    assert games[-1] == {"game_id": "0062600001", "round": "final", "conference": None, "date": "2026-12-11",
+                         "arena": "Hinkle Fieldhouse", "city": "Indianapolis", "neutral": True, "status": "final",
+                         "home": {"id": 1610612738, "team": "BOS", "name": "Boston Celtics", "pts": 94},
+                         "away": {"id": 1610612759, "team": "SAS", "name": "San Antonio Spurs", "pts": 84},
+                         "winner": "BOS"}
+    assert cup_answers["over"]["over"] is True
+    # Partway: the two quarterfinals played have their score, the two still to play none.
+    under_way = cup_answers["under way"]
+    assert [(g["winner"], g["home"]["pts"], g["away"]["pts"]) for g in under_way["knockouts"]] == [
+        ("ATL", 107, 98), ("SAS", 122, 129), (None, None, None), (None, None, None)]
+    assert under_way["over"] is False
+
+
+def test_once_a_knockout_game_is_played_the_odds_are_the_ones_from_before_the_knockouts(cup_answers):
+    # The simulator plays every knockout game itself, so it can't follow their results. Once one is
+    # played, the odds are the ones the page showed the morning the knockouts began (Dec 4), within
+    # half a point: each team's strength is from before its first knockout game, and a Dec 5 team's
+    # moves a little with the Dec 4 results. Today's odds after the final are 3 points off.
+    before = {c["team"]: c for c in cup_answers["before"]["contenders"]}
+    for stage in ("under way", "over"):
+        cup = cup_answers[stage]
+        assert cup["odds_as_of"] == "2026-12-04"
+        odds = {c["team"]: c for c in cup["contenders"]}
+        assert odds.keys() == before.keys()
+        assert max(abs(odds[t][k] - before[t][k]) for t in odds for k in ("win_qf", "win_sf", "champion")) < 0.005
+        # The bracket's chances are the same ones.
+        sides = [side for b in cup["bracket"].values() for pair in b["quarters"] for side in pair]
+        assert all(side["champion"] == odds[side["team"]]["champion"] for side in sides) and len(sides) == 8
+
+
+def test_during_the_group_stage_the_cup_has_no_bracket_and_counts_the_group_games(cup_answers):
+    cup = cup_answers["groups"]
+    assert cup["available"] and cup["bracket"] is None and cup["knockouts"] == []
+    assert cup["group_games"] == {"played": 17, "total": 18} and cup["odds_as_of"] is None and cup["over"] is False
+    assert cup["contenders"] and cup["groups"]
+
+
+def test_a_season_without_a_cup_says_so(fake_db):
+    assert server.cup() == {"available": False, "model": "margin"}

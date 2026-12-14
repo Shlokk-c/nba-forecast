@@ -1,6 +1,6 @@
 :root{
   --bg:#070b12; --panel:#0e1520; --panel2:#121b29; --line:#1d2a3d; --line2:#2a3b55;
-  --text:#e6edf7; --muted:#8193ad; --faint:#55657d;
+  --text:#e6edf7; --muted:#8193ad; --faint:#73849c;   /* faint: 4.5:1 or more on --bg, --panel and --panel2, a step below muted */
   --cyan:#22d3ee; --cyan-dim:rgba(34,211,238,.14); --violet:#a78bfa; --violet-dim:rgba(167,139,250,.14);
   --green:#34d399; --red:#f87171; --amber:#fbbf24;
   --mono:ui-monospace,'SF Mono',Menlo,monospace; --sans:-apple-system,BlinkMacSystemFont,'Helvetica Neue',system-ui,sans-serif;
@@ -30,10 +30,7 @@ main{padding:22px 28px 60px;max-width:1280px}
 .top .sub{color:var(--muted);font-size:13px}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
 .chip{font-family:var(--mono);font-size:11.5px;color:var(--muted);border:1px solid var(--line2);padding:5px 10px;border-radius:999px;background:var(--panel)}
-.chip.live{color:var(--green);border-color:rgba(52,211,153,.4)}
 .chip.bad{color:var(--red);border-color:rgba(248,113,113,.45)}
-.chip.live::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:7px;box-shadow:0 0 8px var(--green);animation:p 2s infinite}
-@keyframes p{50%{opacity:.35}}
 .sample{background:rgba(251,191,36,.08);border:1px dashed rgba(251,191,36,.45);color:var(--amber);font-family:var(--mono);font-size:12px;padding:8px 12px;border-radius:8px;margin-bottom:20px}
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:28px}
 .kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;position:relative;overflow:hidden}
@@ -50,8 +47,9 @@ section{margin-bottom:34px;scroll-margin-top:20px}
 .games{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
 .game{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;transition:border-color .15s}
 .game:hover{border-color:var(--line2)}
-.gtop{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--faint);margin-bottom:10px}
-.tag{color:var(--violet);border:1px solid rgba(167,139,250,.4);padding:1px 7px;border-radius:999px}
+.gtop{display:flex;justify-content:space-between;gap:8px;font-family:var(--mono);font-size:11px;color:var(--faint);margin-bottom:10px}
+.tag{color:var(--violet);border:1px solid rgba(167,139,250,.4);padding:1px 7px;border-radius:999px;
+  white-space:nowrap}   /* "CUP · KNOCKOUT" kept whole; on a narrow card the tip-off and arena line wraps instead */
 .row{display:flex;align-items:center;justify-content:space-between;margin:4px 0}
 .team{display:flex;align-items:center;gap:10px}
 .abbr{width:34px;height:34px;border-radius:8px;background:var(--panel2);border:1px solid var(--line2);display:grid;place-items:center;font-family:var(--mono);font-size:11.5px;font-weight:500}
@@ -68,6 +66,7 @@ section{margin-bottom:34px;scroll-margin-top:20px}
 .why{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .why span{font-family:var(--mono);font-size:11px;padding:3px 8px;border-radius:6px;background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
 .why .p{color:var(--green)} .why .n{color:var(--red)}
+.why .wl{background:none;border-color:transparent;padding-left:0;padding-right:0}   /* "Why BOS:", a label, not a reason */
 .inj{margin-top:8px;font-size:12px;color:var(--amber);font-family:var(--mono)}
 .two{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
@@ -101,10 +100,21 @@ nav a.soon:hover{background:none;color:var(--muted)}
 nav a small{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--faint)}
 .sys .warn{color:var(--amber)} .sys .bad{color:var(--red)}
 .sys .dim{color:var(--faint);opacity:.7}
+/* The automatic update's row (app.js autoRow): a value too wide to sit beside "auto update" goes under it, whole,
+   and wraps only between its facts ("saved 2:55 PM ET · 6/6", then "margin2 4/6"). The label never splits. */
+.sys .auto{flex-wrap:wrap}
 .empty{color:var(--faint);font-family:var(--mono);font-size:12.5px;padding:18px;text-align:center;border:1px dashed var(--line2);border-radius:12px}
 .lock{color:var(--green)} .final{color:var(--text)} .unlocked{color:var(--faint)}
 .lock .pick{white-space:nowrap}   /* the saved forecast in the badge, "HOU 72% · HOU −7.5", on one line */
 .note{color:var(--faint);font-family:var(--mono);font-size:11.5px;margin-top:8px}
+/* A line of facts (app.js facts()): "validation · Elo 0.222 · live 0.256" wraps only between two facts. Each fact
+   draws the "·" in front of it, 3ch wide like " · " in the monospace font; the line is shifted 3ch left and cut off
+   there, so the first fact of every line loses its "·" and no line starts or ends with one. A fact longer than the
+   line wraps inside itself, its later lines starting where its text does. */
+.facts{display:block;overflow:hidden}
+.facts>span{display:block;margin-left:-3ch}
+.facts>span>span{display:inline-block;position:relative;padding-left:3ch}
+.facts>span>span::before{content:"·";position:absolute;left:0;width:3ch;text-align:center}
 .scores{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
 .scores div{border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-family:var(--mono);font-size:12px;color:var(--muted)}
 .scores b{display:block;color:var(--text);font-size:16px;font-weight:500}
@@ -126,26 +136,38 @@ main{min-width:0}
 .b2b{color:var(--amber)}
 .scores .final b{color:var(--green)}
 @media (max-width:980px){.top-right{align-items:flex-start}}
-/* Phones and small tablets: the sidebar becomes a compact bar across the top */
+/* Phones and small tablets: the sidebar becomes a bar across the top. Every section's link stays in view: when
+   they don't fit beside the logo, the menu moves under it, and its links wrap onto another row rather than
+   scroll out of sight. A section jumped to stops just below the bar (--bar, its height, measured by app.js). */
 @media (max-width:980px){
-  aside{display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:5;height:auto;padding:10px 16px;
-    border-right:0;border-bottom:1px solid var(--line);overflow:hidden}
+  aside{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;position:sticky;top:0;z-index:5;height:auto;padding:10px 16px;
+    border-right:0;border-bottom:1px solid var(--line)}
   .brand{padding:0;margin:0;border:0;flex:none}
   .brand small{display:none}
-  nav{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
-  nav::-webkit-scrollbar{display:none}
+  nav{display:flex;flex-wrap:wrap;gap:4px}
   nav a{white-space:nowrap;margin:0;padding:7px 10px;font-size:12.5px}
   nav a.soon,nav .dot{display:none}
   .sys{display:none}
 }
 @media (max-width:980px){
   .sh{flex-wrap:wrap;gap:2px 10px}
-  section{scroll-margin-top:64px}
+  section{scroll-margin-top:calc(var(--bar,56px) + 12px)}
+}
+/* Phones: the menu's short labels, Tonight, Playoffs, Cup, Health and Log, fit on one row under the logo */
+nav .short{display:none}
+@media (max-width:600px){
+  nav .full{display:none}
+  nav .short{display:inline}
+  nav a{padding:7px 8px}
 }
 /* margin2, the challenger: its chance on each card, its view in a fold-out, its validation scores */
 .chp{color:var(--violet)}
-/* "Elo says 61% · margin2 58%" never wraps inside: about 26 characters (170px) fits a 375px phone's card */
-.elop,.chp{white-space:nowrap}
+/* The two lines under a team's name never wrap, so neither can end in a stray "·": "rating 1523 · home · B2B"
+   (24 characters at most) and "Elo says 61% · margin2 58%" (about 26, 170px), which fit a 320px phone's card */
+.tf,.elop,.chp{white-space:nowrap}
+/* "Spread HOU −11.9" and "Proj PHI 107–119 HOU": on a narrow card the second moves down whole */
+.meta.nums{flex-wrap:wrap;column-gap:12px}
+.meta.nums span{white-space:nowrap}
 .slate-note{margin:-4px 0 10px}
 .slate-note:empty{display:none}
 details.chal{margin-top:10px;border-top:1px dashed var(--line);padding-top:8px;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
@@ -154,7 +176,7 @@ details.chal summary::-webkit-details-marker{display:none}
 details.chal summary::before{content:"▸ ";color:var(--faint)}
 details.chal[open] summary::before{content:"▾ "}
 details.chal[open]{border-bottom:1px dashed var(--line);padding-bottom:8px}   /* its saved forecast and grade end here */
-details.chal .chs{color:var(--text)}
+details.chal .chs{color:var(--text);white-space:nowrap}   /* "HOU 84% · −12.6 · locked" on one line, after "margin2's view" */
 details.chal .meta{border-top:0;padding-top:6px}
 details.chal .note{margin-top:6px}
 .scores-challenger{margin-top:10px}
@@ -162,4 +184,40 @@ details.chal .note{margin-top:6px}
 .scores-challenger .challenger b{display:block;color:var(--violet);font-size:16px;font-weight:500}
 .h2h div{margin-top:2px}
 .h2h .ok{color:var(--green)}
+/* The head-to-head's heading, and its bar toward the 500 shared games that decide the switch */
+.h2h .hh{color:var(--muted);margin-top:10px}
+.h2h .prog{width:100%;max-width:320px;height:6px;border-radius:999px;background:var(--panel2);border:1px solid var(--line2);
+  overflow:hidden;margin:6px 0 4px}
+.h2h .prog i{display:block;height:100%;background:var(--cyan)}
 .odds-note{margin:-6px 0 10px}
+/* NBA Cup: the champion and the notes span the bracket's three columns; a team not known yet is faint;
+   a result such as "Lost final" stays on one line */
+.bracket .wide{grid-column:1/-1}
+.match .tbd span:first-child{color:var(--faint)}
+#cup-odds td{white-space:nowrap}
+/* On a phone the Cup table fits its panel: its cells sit closer, and its heading takes two lines ("Odds before
+   the knockouts") instead of four. The prediction log keeps each game on one line and scrolls sideways inside
+   its panel, instead of wrapping each score onto three or four lines. */
+@media (max-width:600px){
+  #cup .panel th,#cup .panel td{padding-left:4px;padding-right:4px}
+  #cup-head th:first-child{min-width:9em}
+  #logrows td{white-space:nowrap}
+}
+/* How it works: a few plain lines under the numbers above the cards (app.js renderHow). Open on a computer and
+   closed on a phone, where it would push the games down (app.js). */
+.how{margin:-12px 0 26px}
+.how summary{display:inline-block;cursor:pointer;list-style:none;font-family:var(--mono);font-size:12px;color:var(--cyan);border-radius:6px}
+.how summary::-webkit-details-marker{display:none}
+.how summary::before{content:"▸ ";color:var(--faint)}
+.how[open] summary::before{content:"▾ "}
+.how ul{margin:8px 0 0;padding:10px 16px 10px 32px;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+  font-size:13px;color:var(--muted)}
+.how li{margin:1px 0}
+.how li b{color:var(--text);font-weight:500}
+/* Keyboard focus: a cyan ring on whatever the Tab key reaches (the menu, the day buttons, the fold-outs) */
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+/* For someone whose system asks for less motion: a jump from the menu is instant, and nothing fades */
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{transition:none!important;animation:none!important}
+}

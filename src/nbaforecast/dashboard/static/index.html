@@ -4,18 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Courtside Forecast</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <div class="app">
 <aside>
   <div class="brand"><div class="logo">CF</div><div><b>Courtside</b><small id="brand-model">forecast · margin</small></div></div>
-  <nav>
-    <a href="#tonight" class="on"><span class="dot"></span>Tonight</a>
-    <a href="#model"><span class="dot"></span>Model health</a>
-    <a href="#log"><span class="dot"></span>Prediction log</a>
-    <a href="#playoffs"><span class="dot"></span>Playoff odds</a>
-    <a href="#cup"><span class="dot"></span>NBA Cup</a>
+  <nav aria-label="Sections">
+    <a href="#tonight" class="on" aria-current="true"><span class="dot"></span><span class="full">Tonight</span><span class="short">Tonight</span></a>
+    <a href="#playoffs"><span class="dot"></span><span class="full">Playoff odds</span><span class="short">Playoffs</span></a>
+    <a href="#cup"><span class="dot"></span><span class="full">NBA Cup</span><span class="short">Cup</span></a>
+    <a href="#model"><span class="dot"></span><span class="full">Model health</span><span class="short">Health</span></a>
+    <a href="#log"><span class="dot"></span><span class="full">Prediction log</span><span class="short">Log</span></a>
   </nav>
   <div class="sys" id="sys">
     <div><span>data</span><span>…</span></div>
@@ -27,15 +28,20 @@
     <div><h1 id="title">Tonight's slate</h1><div class="sub" id="subtitle">Loading…</div></div>
     <div class="top-right">
       <div class="daynav" id="daynav">
-        <button id="day-prev" title="Previous game day">←</button>
+        <button id="day-prev" title="Previous game day" aria-label="Previous game day">←</button>
         <button id="day-today">Today</button>
-        <button id="day-next" title="Next game day">→</button>
+        <button id="day-next" title="Next game day" aria-label="Next game day">→</button>
       </div>
       <div class="chips" id="chips"></div>
     </div>
   </div>
 
   <div class="kpis" id="kpis"></div>
+
+  <details class="how" id="how">
+    <summary>How it works</summary>
+    <ul id="how-lines"></ul>
+  </details>
 
   <section id="tonight">
     <div class="sh"><h2><span>01</span>Game predictions</h2><small>sorted by tip-off · ET</small></div>
@@ -53,10 +59,11 @@
   </section>
 
   <section id="cup">
-    <div class="sh"><h2><span>03</span>NBA Cup knockout bracket</h2><small>single elimination · final at Hinkle Fieldhouse, Dec 11 · <span class="odds-model">margin</span> model</small></div>
+    <div class="sh"><h2><span>03</span>NBA Cup knockout bracket</h2><small>single elimination<span id="cup-final"></span> · <span class="odds-model">margin</span> model</small></div>
     <div class="two">
-      <div class="panel"><div class="bracket" id="cup-bracket"><div class="empty">Simulating…</div></div></div>
-      <div class="panel"><table><thead><tr><th>Cup win odds</th><th>Win QF</th><th>Win SF</th><th>Champion</th></tr></thead><tbody id="cup-odds"></tbody></table></div>
+      <div class="panel"><div class="bracket" id="cup-bracket"><div class="empty wide">Simulating…</div></div></div>
+      <div class="panel"><table><thead><tr id="cup-head"><th>Cup win odds</th><th>Win QF</th><th>Win SF</th><th>Champion</th></tr></thead><tbody id="cup-odds"></tbody></table>
+        <div class="note" id="cup-note"></div></div>
     </div>
   </section>
 

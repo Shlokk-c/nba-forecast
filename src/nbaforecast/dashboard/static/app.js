@@ -9,6 +9,10 @@ const minus = x => '−' + Math.abs(x).toFixed(1);
 const signed = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(1);
 const fmtDate = (iso, opts) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', opts);
 const getJSON = url => fetch(url).then(r => { if (!r.ok) throw new Error(url + ' ' + r.status); return r.json(); });
+// A line of facts, 'validation · Elo 0.222 · live 0.256', each one already HTML (empty ones are left out). It
+// wraps between two facts, and no line starts or ends with a '·': each fact draws the '·' in front of it, and the
+// first fact of every line has it past the left edge, out of sight (style.css).
+const facts = items => `<span class="facts"><span>${items.filter(Boolean).map(x => `<span>${x}</span>`).join('')}</span></span>`;
 
 function peekBadge(verdict) {
   if (verdict == null || verdict === 'not run yet') return '<span class="warn">run backtest</span>';
@@ -20,7 +24,7 @@ function peekBadge(verdict) {
 const stateWord = state => (String(state ?? 'unknown').startsWith('failed') ? 'failed' : String(state ?? 'unknown'));
 // What the page assumes when the server sends no challenger block (one started before margin2 existed).
 const NO_CHALLENGER = {model: 'margin2', state: 'unknown', no_peeking: 'not run yet',
-                       note: 'this dashboard server predates margin2: restart `nba dashboard`'};
+                       note: 'this dashboard server predates margin2: restart nba dashboard'};
 let lastStatus = null;  // the latest /api/status, so the challenger's state can be updated when it answers
 
 function challengerBadge(ch) {
@@ -34,10 +38,13 @@ function challengerBadge(ch) {
 const AUTO_CLASSES = ['ok', 'warn', 'bad', 'dim'];
 
 function autoRow(auto) {
-  // No row when the server predates the automatic update (it sends no autorun block).
+  // No row when the server predates the automatic update (it sends no autorun block). The value is a line of facts,
+  // 'saved 2:55 PM ET · 6/6 · margin2 4/6': when it doesn't fit beside the label it goes under it (style.css .sys
+  // .auto), and it wraps only between two facts, so the label stays whole and no line starts or ends with a '·'.
   if (!auto) return '';
   const cls = AUTO_CLASSES.includes(auto.level) ? auto.level : '';
-  return `<div><span>auto update</span><span class="${cls}" title="${esc(auto.line ?? '')}">${esc(auto.text ?? auto.state)}</span></div>`;
+  const parts = String(auto.text ?? auto.state ?? '').split(' · ').map(esc);
+  return `<div class="auto"><span>auto update</span><span class="${cls}" title="${esc(auto.line ?? '')}">${facts(parts)}</span></div>`;
 }
 
 function autoChip(auto) {
@@ -63,7 +70,6 @@ function renderSidebar(status) {
   const mainChip = main !== status.model
     ? `<span class="chip" title="${esc(status.main_state ?? '')}">main_model ${esc(main)} · ${esc(stateWord(status.main_state))}</span>` : '';
   $('chips').innerHTML = `
-    <span class="chip live">Model online</span>
     <span class="chip">${esc(status.model)} model</span>${mainChip}
     <span class="chip" title="${esc(ch.note ?? ch.state)}">challenger ${esc(ch.model)} · ${esc(stateWord(ch.state))}</span>
     <span class="chip">home court +${esc(status.settings?.home_court_points ?? '—')} pts</span>${autoChip(status.autorun)}`;
@@ -71,35 +77,73 @@ function renderSidebar(status) {
   document.querySelectorAll('.odds-model').forEach(e => { e.textContent = status.odds_model ?? 'margin'; });
 }
 
+// Fewer locked forecasts graded than this, and the live record says it is too few to judge.
+const FEW_GRADED = 100;
+
 function renderKpis(health, log) {
+  // Every number says what it is: a record of right–wrong picks, the share right, and where each score is from.
   const main = health.summary?.[health.model] ?? {}, elo = health.summary?.elo ?? {}, s = log.summary, es = log.elo_summary;
   const record = s.graded
-    ? `<span class="up">${pct(s.accuracy, 1)}</span> · Elo ${es.graded ? pct(es.accuracy, 1) : '—'} · ${s.locked} saved`
-    : `${s.locked} saved · grading starts after tip-off`;
-  const live = key => s.graded ? ` · live ${num(s[key], key === 'spread_mae' ? 1 : 3)}` : '';
+    ? facts([`<span class="up">${pct(s.accuracy, 1)} right</span>`, `Elo ${es.graded ? pct(es.accuracy, 1) : '—'}`, `${esc(s.locked)} saved`])
+    : facts([`${esc(s.locked)} saved`, 'grading starts after tip-off']);
+  const few = s.graded && s.graded < FEW_GRADED ? `<div class="d">${esc(s.graded)} graded so far: too few to judge</div>` : '';
+  const live = key => s.graded ? `live ${num(s[key], key === 'spread_mae' ? 1 : 3)}` : '';
   $('kpis').innerHTML = `
-    <div class="kpi"><label>Locked picks (live)</label><div class="v">${s.hits}–${s.misses}</div><div class="d">${record}</div></div>
-    <div class="kpi"><label>Brier score</label><div class="v">${num(main.brier)}</div><div class="d">validation · Elo ${num(elo.brier)}${live('brier')}</div></div>
-    <div class="kpi"><label>Avg spread error</label><div class="v">${num(main.spread_mae, 1)}</div><div class="d">points per game · Elo ${num(elo.spread_mae, 1)}${live('spread_mae')}</div></div>
-    <div class="kpi"><label>Calibration gap</label><div class="v">${pct(health.calibration_gap, 1)}</div><div class="d">avg |predicted − actual| · validation</div></div>`;
+    <div class="kpi"><label>Locked picks (live)</label><div class="v">${esc(s.hits)}–${esc(s.misses)}</div><div class="d">${record}</div>${few}</div>
+    <div class="kpi"><label>Brier score (lower is better)</label><div class="v">${num(main.brier)}</div><div class="d">${facts(['validation', `Elo ${num(elo.brier)}`, live('brier')])}</div></div>
+    <div class="kpi"><label>Avg spread error (points)</label><div class="v">${num(main.spread_mae, 1)}</div><div class="d">${facts(['validation', `Elo ${num(elo.spread_mae, 1)}`, live('spread_mae')])}</div></div>
+    <div class="kpi"><label>Calibration gap</label><div class="v">${pct(health.calibration_gap, 1)}</div><div class="d">${facts(['predicted vs actual win rate', 'validation'])}</div></div>`;
+}
+
+// --- How it works: the three models, what a locked forecast is, and the switch rule, in README's words ---
+// Each model's role comes from /api/status, so the lines stay right after a switch (main_model: margin2). Until
+// it answers, the page assumes margin leads and margin2 is the challenger.
+const ABOUT = {
+  elo: 'a team rating that rises and falls with results',
+  margin: "predicts each game's winning margin from team strength, Elo, recent form, rest and the injury report",
+  margin2: "rates each team from its players and tonight's expected lineup",
+};
+const SWITCH_GAMES = 500;   // forecast.SWITCH_MIN_SHARED_GAMES, in the rule agreed on Nov 29, 2026
+
+function renderHow(status) {
+  const shown = status?.model ?? 'margin', main = status?.main_model ?? shown;   // shown: the cards' model
+  const challenger = status?.challenger?.model ?? NO_CHALLENGER.model;
+  const role = name => name === main ? ', the main model' : name === challenger ? ', the challenger'
+    : name === 'elo' ? ', the benchmark' : '';
+  const model = name => `<li><b>${name === 'elo' ? 'Elo' : esc(name)}</b>${role(name)}: ${esc(ABOUT[name])}.`
+    + `${name === shown ? ' Its forecasts are the big numbers on each card.' : ''}</li>`;
+  // RESULTS' rule: the first 500 shared graded games (both models locked in the same run), a lower Brier, and a
+  // switch made by hand; a margin2 that doesn't win stays the challenger until the end-of-season review.
+  const rule = main === 'margin'
+    ? `margin2 replaces margin, by hand, if it has the lower Brier score on the first ${SWITCH_GAMES} shared graded `
+      + 'games (locked by both models in the same run); if not, it stays the challenger until the end-of-season review. '
+      + 'A rule agreed on Nov 29, 2026.'
+    : `the rule was for margin2 replacing margin; ${main} is the main model now, so it no longer applies.`;
+  $('how-lines').innerHTML = ['elo', 'margin', 'margin2'].map(model).join('')
+    + '<li><b>Locked:</b> each forecast is saved before tip-off and never edited, so the live record is honest.</li>'
+    + `<li><b>The switch:</b> ${esc(rule)}</li>`;
 }
 
 function gameTag(g, favProb) {
-  if (g.cup_stage) return `<span class="tag">CUP · ${esc(g.cup_stage.toUpperCase())}</span>`;
-  if (favProb < 0.55) return '<span class="tag">TOSS-UP</span>';
-  return {regular: 'REG', playoffs: 'PLAYOFFS', playin: 'PLAY-IN', cup_final: 'CUP FINAL'}[g.game_type] ?? '';
+  // A tag only when it tells something: a Cup game, a toss-up, a playoff or play-in game (a regular-season game has none).
+  const tag = text => `<span class="tag">${esc(text)}</span>`;
+  if (g.cup_stage) return tag(`CUP · ${g.cup_stage.toUpperCase()}`);
+  if (favProb < 0.55) return tag('TOSS-UP');
+  const type = {playoffs: 'PLAYOFFS', playin: 'PLAY-IN', cup_final: 'CUP FINAL'}[g.game_type];
+  return type ? tag(type) : '';
 }
 
 function teamRow(team, prob, isFav, isHome, eloProb, gameId, side, challenger) {
-  const b2b = team.b2b ? ' · <span class="b2b">B2B</span>' : '';
-  // The challenger's chance fills in once /api/challenger answers ('…' until then). Both chances
-  // never wrap inside (style.css), so "· margin2 58%" stays on one line next to Elo's.
+  // Two lines under the team's name, each kept whole (style.css), so neither can end in a stray '·':
+  // the team's facts, 'rating 1523 · home · B2B', then the models' chances, 'Elo says 61% · margin2 58%'.
+  // The challenger's chance fills in once /api/challenger answers ('…' until then).
+  const about = [`rating ${esc(team.elo)}`, isHome ? 'home' : '', team.b2b ? '<span class="b2b">B2B</span>' : '']
+    .filter(Boolean).join(' · ');
+  const elo = `<span class="elop">Elo says ${eloProb != null ? Math.round(eloProb * 100) + '%' : '—'}</span>`;
   const ch = challenger ? `<span class="chp" data-game="${esc(gameId)}" data-side="${side}"> · ${esc(challenger)} …</span>` : '';
-  const elo = eloProb != null ? ` · <span class="elop">Elo says ${Math.round(eloProb * 100)}%</span>` : '';
-  const facts = `Elo ${team.elo}${isHome ? ' · home' : ''}${b2b}${elo}${ch}`;
   return `<div class="row${isFav ? ' fav' : ''}">
     <div class="team"><div class="abbr">${esc(team.abbr)}</div>
-      <div><div class="tn">${esc(team.name)}</div><div class="tr">${facts}</div></div></div>
+      <div><div class="tn">${esc(team.name)}</div><div class="tr tf">${about}</div><div class="tr">${elo}${ch}</div></div></div>
     <div class="pct">${Math.round(prob * 100)}%</div></div>`;
 }
 
@@ -127,10 +171,10 @@ function lockFoot(game, shown, saved, model) {
   const lines = [];
   if (saved) {
     const then = pickText(saved, game.home, game.away);
-    const when = saved.locked_at_utc ? `, ${easternTime(saved.locked_at_utc)}` : '';
-    // The saved pick never breaks across two lines on a phone.
+    const when = saved.locked_at_utc ? `, ${easternTime(saved.locked_at_utc)} ET` : '';
+    // The saved pick never breaks across two lines on a phone; the note after it is in brackets, so no '·' can end a line.
     const newer = then !== pickText(shown, game.home, game.away)
-      ? `: <span class="pick">${esc(then)}</span> · the numbers above are the latest forecast` : '';
+      ? `: <span class="pick">${esc(then)}</span> (the numbers above are the latest forecast)` : '';
     lines.push(`<span class="lock">● ${model ? esc(model) + ' ' : ''}locked before tip-off${esc(when)}${newer}</span>`);
   }
   if (game.status === 'final') {
@@ -141,6 +185,25 @@ function lockFoot(game, shown, saved, model) {
       : saved ? `<span>${esc(model)}: ${grade}</span>` : grade);
   }
   return lines.map(line => `<div class="meta" style="border:0;padding-top:8px">${line}</div>`).join('');
+}
+
+function numbersLine(fav, p, game) {
+  // A forecast's spread and projected score, both teams named, away first like the final score:
+  // 'Spread HOU −11.9' and 'Proj PHI 107–119 HOU'. `p` is the forecast (the card's, or the
+  // challenger's in its fold-out), `game` has the teams. Each half stays whole (style.css).
+  const proj = p.proj_home == null ? '—'
+    : `${esc(game.away.abbr)} ${esc(p.proj_away)}–${esc(p.proj_home)} ${esc(game.home.abbr)}`;
+  return `<div class="meta nums"><span>Spread <b>${esc(fav.abbr)} ${minus(p.home_margin)}</b></span><span>Proj <b>${proj}</b></span></div>`;
+}
+
+function whyLine(p, game) {
+  // The reasons, after the team they're told from: 'Why BOS:' then '+7.5 strength', '+1.5 home', in points
+  // from that team's side (green helps it, red works against it). That team is the favourite of the forecast
+  // the reasons belong to (the server's reasons_side), so margin2's fold-out names margin2's own favourite.
+  if (!p.reasons?.length) return '';
+  const side = p.reasons_side ?? (p.home_margin >= 0 ? 'home' : 'away');   // a server started before reasons_side
+  const chips = p.reasons.map(r => `<span class="${r.points >= 0 ? 'p' : 'n'}">${signed(r.points)} ${esc(r.label)}</span>`).join('');
+  return `<div class="why"><span class="wl">Why ${esc(game[side]?.abbr)}:</span>${chips}</div>`;
 }
 
 let shownDate = null;
@@ -164,22 +227,22 @@ function renderTonight(t) {
   // margin2 as the main model (after a switch): its forecasts of a day after the next game day are provisional.
   const slateNote = $('slate-note');
   if (slateNote) slateNote.textContent = t.provisional && n ? t.provisional_note : '';
-  if (!n) { $('games').innerHTML = '<div class="empty">No games on the schedule. Run `nba update` to fetch the latest.</div>'; return; }
+  if (!n) { $('games').innerHTML = '<div class="empty">No games on the schedule. Run nba update to fetch the latest.</div>'; return; }
 
   $('games').innerHTML = t.games.map(g => {
     const homeFav = g.home_prob >= 0.5;
     const fav = homeFav ? g.home : g.away;
     const favProb = homeFav ? g.home_prob : 1 - g.home_prob;
     const at = g.neutral ? 'neutral site' : (g.arena ?? '');
-    const reasons = g.reasons.map(r => `<span class="${r.points >= 0 ? 'p' : 'n'}">${signed(r.points)} ${esc(r.label)}</span>`).join('');
-    const proj = g.proj_home == null ? '—' : `${g.proj_away}–${g.proj_home}`;
+    // Tip-off and arena, '7:00 PM · TD Garden': on a narrow card the arena moves down without a stray '·'.
+    const top = facts([esc(g.tip_et ?? '').replace(/ /g, '&nbsp;'), esc(at)]);
     return `<div class="game">
-      <div class="gtop"><span>${esc(g.tip_et ?? '')}${at ? ' · ' + esc(at) : ''}</span><span>${gameTag(g, favProb)}</span></div>
+      <div class="gtop"><span>${top}</span><span>${gameTag(g, favProb)}</span></div>
       ${teamRow(g.away, 1 - g.home_prob, !homeFav, false, g.elo_home_prob == null ? null : 1 - g.elo_home_prob, g.game_id, 'away', ch)}
       ${teamRow(g.home, g.home_prob, homeFav, !g.neutral, g.elo_home_prob, g.game_id, 'home', ch)}
       <div class="bar"><i class="${homeFav ? 'a' : 'h'}" style="width:${(1 - g.home_prob) * 100}%"></i><i class="${homeFav ? 'h' : 'a'}" style="width:${g.home_prob * 100}%"></i></div>
-      <div class="meta"><span>Spread <b>${esc(fav.abbr)} ${minus(g.home_margin)}</b></span><span>Proj <b>${proj}</b></span></div>
-      <div class="why">${reasons}</div>
+      ${numbersLine(fav, g, g)}
+      ${whyLine(g, g)}
       ${injuryLine(g, g.out_away, g.out_home, outWord, true)}
       ${ch ? `<details class="chal" data-game="${esc(g.game_id)}"><summary>${esc(ch)}'s view <span class="chs">…</span></summary><div class="chb"></div></details>` : ''}
       ${lockFoot(g, g, savedPick(g))}
@@ -225,16 +288,16 @@ function fillChallenger(c) {
     const fav = g.home_prob >= 0.5 ? main.home : main.away;
     const best = Math.round(Math.max(g.home_prob, 1 - g.home_prob) * 100);
     const saved = savedPick(g);   // the challenger's own forecast saved before tip-off
+    // Kept on one line (style.css), so a '·' never ends the fold-out's first line.
     d.querySelector('.chs').textContent = `${fav.abbr} ${best}% · ${minus(g.home_margin)}`
       + (saved ? ' · locked' : '') + (c.provisional ? ' · provisional' : '');
-    const reasons = g.reasons.map(r => `<span class="${r.points >= 0 ? 'p' : 'n'}">${signed(r.points)} ${esc(r.label)}</span>`).join('');
-    const proj = g.proj_home == null ? '—' : `${g.proj_away}–${g.proj_home}`;
     const lists = injuryLine(main, g.out_away, g.out_home, c.out_label || 'out', false);
     // margin2's forecasts of a day after the next game day move as the days before it are played.
     const provisional = c.provisional ? `<div class="note">${esc(c.provisional_note)}</div>` : '';
     const outNote = lists && c.out_note ? `<div class="note">${esc(c.out_note)}</div>` : '';
-    d.querySelector('.chb').innerHTML = `<div class="meta"><span>Spread <b>${esc(fav.abbr)} ${minus(g.home_margin)}</b></span><span>Proj <b>${proj}</b></span></div>
-      <div class="why">${reasons}</div>${lists}${outNote}${provisional}${lockFoot(main, g, saved, c.model)}`;
+    // The challenger's own spread, projected score and reasons ("Why ..." names its own favourite).
+    d.querySelector('.chb').innerHTML = `${numbersLine(fav, g, main)}
+      ${whyLine(g, main)}${lists}${outNote}${provisional}${lockFoot(main, g, saved, c.model)}`;
   });
   // The sidebar and chip read the state from /api/status, which may predate this answer.
   const known = lastStatus?.challenger;
@@ -275,7 +338,8 @@ function renderCalibration(points) {
     el(svg, 'text', {x: X0 - 6, y: sy(v) + 3, 'text-anchor': 'end'}, pct(v));
     el(svg, 'text', {x: sx(v), y: 214, 'text-anchor': 'middle'}, pct(v));
   }
-  el(svg, 'line', {x1: sx(lo), y1: sy(lo), x2: sx(hi), y2: sy(hi), stroke: '#55657d', 'stroke-dasharray': '4 4', 'stroke-width': 1.5});
+  // The "perfect" line, in the faint colour of its legend swatch (set as a style, where every browser reads a var())
+  el(svg, 'line', {x1: sx(lo), y1: sy(lo), x2: sx(hi), y2: sy(hi), style: 'stroke:var(--faint)', 'stroke-dasharray': '4 4', 'stroke-width': 1.5});
   el(svg, 'polyline', {points: points.map(p => sx(p.predicted) + ',' + sy(p.actual)).join(' '), fill: 'none', stroke: '#22d3ee', 'stroke-width': 2});
   points.forEach(p => {
     const c = el(svg, 'circle', {cx: sx(p.predicted), cy: sy(p.actual), r: 4, fill: '#070b12', stroke: '#22d3ee', 'stroke-width': 2});
@@ -300,8 +364,8 @@ function renderBrier(points, windowSize) {
     if (p.season !== lastSeason) { el(svg, 'text', {x: sx(i), y: 214, 'text-anchor': 'start'}, `${String(p.season).slice(2)}-${String(p.season + 1).slice(2)}`); lastSeason = p.season; }
   });
   el(svg, 'line', {x1: X0, x2: X1, y1: sy(0.25), y2: sy(0.25), stroke: '#2a3b55', 'stroke-dasharray': '2 3'});
-  const line = (key, color, dash) => el(svg, 'polyline', {points: points.map((p, i) => sx(i) + ',' + sy(p[key])).join(' '), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-dasharray': dash || ''});
-  line('home', '#55657d', '3 4');
+  const line = (key, color, dash) => el(svg, 'polyline', {points: points.map((p, i) => sx(i) + ',' + sy(p[key])).join(' '), fill: 'none', style: 'stroke:' + color, 'stroke-width': 2, 'stroke-dasharray': dash || ''});
+  line('home', 'var(--faint)', '3 4');   // "always home", like its legend swatch
   line('elo', '#a78bfa');
   line('model', '#22d3ee');
 }
@@ -347,24 +411,72 @@ async function loadChallengerHealth() {
   catch (err) { $('scores-challenger').innerHTML = `<div class="note">${esc(name)} (challenger) validation: could not load · ${esc(err.message)}</div>`; }
 }
 
+// --- the head-to-head: margin2 replaces margin only by hand, decided on the first 500 shared graded games ---
+// In plain words around the numbers `nba log` prints (the same numbers): how many of the 500 are in, what a
+// Brier score is, and each day left out of the comparison, with why.
+
+function waited(seconds, allowed) {
+  // How long one model saved after the other, rounded down: '42 minutes', '3 h 5 min', '1 h'. Just past the
+  // minutes allowed, it's given to the second ('15 min 20 s'), so it can't read as within them.
+  if (seconds < (allowed + 1) * 60) return `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} minutes`;
+  const hours = Math.floor(seconds / 3600), minutes = Math.floor((seconds % 3600) / 60);
+  return minutes ? `${hours} h ${minutes} min` : `${hours} h`;
+}
+
+function leftOutDay(d, allowed) {
+  // 'Dec 13: margin2 saved 42 minutes after margin, more than the 15 minutes allowed, so those 4 games are left out.'
+  const low = waited(d.min_seconds, allowed), high = waited(d.max_seconds, allowed);
+  const games = d.games === 1 ? 'that game is' : `those ${d.games} games are`;
+  return `${fmtDate(d.date, {month: 'short', day: 'numeric'})}: ${d.later} saved ${low === high ? low : `${low} to ${high}`} `
+    + `after ${d.earlier}, more than the ${allowed} minutes allowed, so ${games} left out.`;
+}
+
+const SHOWN_DAYS = 5;   // left-out days listed one by one; earlier ones are added up in one line
+
+function headToHead(h) {
+  const rule = h.rule, need = rule.min_games, n = h.games;
+  const days = h.apart_days, allowed = h.same_run_minutes;   // neither comes from a server started before them
+  const lines = [`<div class="hh">Head to head: ${esc(h.model_a)} vs ${esc(h.model_b)}</div>`];
+  if (rule.applies !== false) {   // the rule is for margin2 replacing margin: no progress to show after a switch
+    const done = Math.min(n, need), width = +(done / need * 100).toFixed(1);   // 10 of 500: 2%
+    const said = rule.decided ? `Shared games so far: ${n}. The switch was decided on the first ${need}: see the switch rule below.`
+      : `Shared games so far: ${n} of the ${need} that decide the switch; too early to call.`;
+    lines.push(`<div class="prog" title="${esc(`${done} of ${need} shared games graded`)}"><i style="width:${width}%"></i></div>`,
+               `<div>${esc(said)}</div>`);
+  }
+  const extras = [h.pending ? `${h.pending} more pending` : '', h.apart && !days ? `${h.apart} locked in different runs (left out)` : '',
+                  h.gone ? `${h.gone} no longer scheduled` : ''].map(esc);
+  lines.push(`<div>${facts([esc(h.line), ...extras])}</div>`,
+             '<div>Brier score: how far each win chance was from the result (1 for a win, 0 for a loss), squared and averaged; '
+             + 'lower is better, and a coin flip scores 0.250.</div>');
+  // Each day both models saved, but more than the minutes allowed apart, so maybe from different data: left out.
+  // The newest SHOWN_DAYS dates are listed, each whole: a date on which each model saved later for some games
+  // comes as two entries (server._apart_days), and both are listed, never one above and one in 'Before that'.
+  const all = days ?? [], newest = [...new Set(all.map(d => d.date))].slice(0, SHOWN_DAYS);
+  const listed = all.filter(d => newest.includes(d.date)), earlier = all.filter(d => !newest.includes(d.date));
+  lines.push(...listed.map(d => `<div>${esc(leftOutDay(d, allowed))}</div>`));
+  if (earlier.length) {
+    const games = earlier.reduce((sum, d) => sum + d.games, 0), dates = new Set(earlier.map(d => d.date)).size;
+    lines.push(`<div>${esc(`Before that: ${games} more ${games === 1 ? 'game' : 'games'} on ${dates} ${dates === 1 ? 'day' : 'days'}, `
+      + `left out because the two models saved them more than ${allowed} minutes apart.`)}</div>`);
+  }
+  if (h.only_a || h.only_b)
+    lines.push(`<div>Saved by one model only, so not compared: ${esc(h.only_a)} by ${esc(h.model_a)}, ${esc(h.only_b)} by ${esc(h.model_b)}.</div>`);
+  const about = rule.applies === false ? '' : ` (decided on the first ${need} shared graded games: a lower Brier; main_model is changed by hand)`;
+  lines.push(`<div class="${rule.met ? 'ok' : ''}">Switch rule${esc(about)}: ${esc(rule.verdict)}</div>`);
+  return lines.join('');
+}
+
 function renderLog(log) {
   const rows = log.rows || [];
   const other = log.challenger?.model ?? 'margin2';
   $('log-ch').textContent = other;
   const h = log.head_to_head;
-  // The switch rule: margin2 replaces margin only by hand, decided on the first 500 shared graded games.
-  if (h && h.rule) {
-    const extras = [h.pending ? `${h.pending} more pending` : '', h.apart ? `${h.apart} locked in different runs (left out)` : '',
-                    h.gone ? `${h.gone} no longer scheduled` : ''].filter(Boolean).map(x => ' · ' + esc(x)).join('');
-    const one = h.only_a || h.only_b ? ` · locked by one only: ${h.only_a} ${esc(h.model_a)}, ${h.only_b} ${esc(h.model_b)}` : '';
-    const about = h.rule.applies === false ? ''
-      : ` (decided on the first ${h.rule.min_games} shared graded games: a lower Brier; main_model is changed by hand)`;
-    $('h2h').innerHTML = `<div>${esc(h.line)}${extras}${one}</div>
-      <div class="${h.rule.met ? 'ok' : ''}">Switch rule${esc(about)}: ${esc(h.rule.verdict)}</div>`;
-  } else $('h2h').innerHTML = '';
+  $('h2h').innerHTML = h && h.rule ? headToHead(h) : '';
   if (!rows.length) {
     $('logrows').innerHTML = '';
-    $('lognote').textContent = 'Empty so far. `nba today` and `nba update` save forecasts before tip-off.';
+    $('lognote').textContent = 'Empty so far: nba today and nba update save forecasts before tip-off.';
     return;
   }
   $('logrows').innerHTML = rows.map(r => {
@@ -373,9 +485,11 @@ function renderLog(log) {
     return `<tr><td>${fmtDate(r.date, {month: 'short', day: 'numeric'})}</td><td class="t">${esc(r.away)} @ ${esc(r.home)}</td>
       <td>${esc(r.pick)}</td><td>${pct(r.prob)}</td><td>${pct(r.challenger_prob)}</td><td>${minus(r.spread)}</td><td>${final}</td><td>${res}</td></tr>`;
   }).join('');
-  const s = log.summary, cs = log.challenger?.summary;
-  $('lognote').textContent = `${log.model}: ${s.locked} saved · ${s.graded} graded` + (s.graded ? ` · accuracy ${pct(s.accuracy, 1)} · Brier ${num(s.brier)}` : '')
-    + (cs ? ` · ${other}: ${cs.locked} saved · ${cs.graded} graded` + (cs.graded ? ` · accuracy ${pct(cs.accuracy, 1)} · Brier ${num(cs.brier)}` : '') : '');
+  // Each model's record on its own line: 'margin: 19 saved · 13 graded · accuracy 76.9% · Brier 0.256'.
+  const record = (name, x) => facts([`${esc(name)}: ${esc(x.locked)} saved`, `${esc(x.graded)} graded`,
+                                     x.graded ? `accuracy ${pct(x.accuracy, 1)}` : '', x.graded ? `Brier ${num(x.brier)}` : '']);
+  const cs = log.challenger?.summary;
+  $('lognote').innerHTML = record(log.model, log.summary) + (cs ? record(other, cs) : '');
 }
 
 function renderPlayoffs(po) {
@@ -396,36 +510,136 @@ function renderPlayoffs(po) {
   $('po-note').textContent = `${po.model ?? 'margin'} model · ${po.sims.toLocaleString()} simulated seasons · from ${po.games_played} games played`;
 }
 
-function renderCup(cup) {
-  if (!cup.available) { $('cup-bracket').innerHTML = '<div class="empty">No NBA Cup this season.</div>'; return; }
-  const p = x => Math.round(x * 100) + '%';
-  const heat = v => `<span class="heat" style="background:rgba(34,211,238,${(0.06 + v * 0.6).toFixed(2)})">${p(v)}</span>`;
-  const match = (a, b, key) => {
-    const [w, l] = a[key] >= b[key] ? [a, b] : [b, a];
-    return `<div class="match"><div class="w"><span>${esc(w.team)}</span><span>${p(w[key])}</span></div>
-            <div><span>${esc(l.team)}</span><span>${p(l[key])}</span></div></div>`;
+// --- the NBA Cup ---
+// Before the knockouts: each quarterfinal with each team's chance, the likeliest semifinals and the likeliest
+// champion. The simulator plays every knockout game itself, so once one is played the server sends the odds
+// from before the knockouts (odds_as_of), and the bracket shows what happened instead: the score of each game
+// played, the teams of each game still to play, and no chance a played game has settled. Once the final is
+// played, the panel leads with the champion. A server started before this sends no knockout games.
+const cupPct = x => Math.round(x * 100) + '%';
+const cupDay = iso => fmtDate(iso, {month: 'short', day: 'numeric'});   // 'Dec 4'
+
+function cupDays(games) {
+  // The days of a round, for its column: 'DEC 4–5', 'DEC 8', or 'NOV 30–DEC 1' across two months.
+  const days = [...new Set(games.map(g => g.date))].sort().map(d => cupDay(d).toUpperCase());
+  if (days.length < 2) return days[0] ?? '';
+  const first = days[0].split(' '), last = days[days.length - 1].split(' ');
+  return first[0] === last[0] ? `${days[0]}–${last[1]}` : `${days[0]}–${days[days.length - 1]}`;
+}
+
+// When and where a knockout game is played: 'Dec 11 · Hinkle Fieldhouse, Indianapolis'.
+const cupWhere = g => [cupDay(g.date), [g.arena, g.city].filter(Boolean).join(', ')].filter(Boolean).join(' · ');
+
+// One team's row in a bracket box: its name (or who it can still be, faint) and a number.
+const cupRow = (cls, label, value) => `<div${cls ? ` class="${cls}"` : ''}><span>${esc(label)}</span><span>${value}</span></div>`;
+
+function oddsBox(a, b, key) {
+  // Two teams and each one's chance (`key`), the likelier first, in colour.
+  const [w, l] = a[key] >= b[key] ? [a, b] : [b, a];
+  return `<div class="match">${cupRow('w', w.team, cupPct(w[key]))}${cupRow('', l.team, cupPct(l[key]))}</div>`;
+}
+
+function scoreBox(g) {
+  // A game played: the winner first, in colour, then the loser, each with its points.
+  const [w, l] = g.home.pts > g.away.pts ? [g.home, g.away] : [g.away, g.home];
+  return `<div class="match" title="${esc(cupWhere(g))}">${cupRow('w', w.team, esc(w.pts))}${cupRow('', l.team, esc(l.pts))}</div>`;
+}
+
+function teamsBox(a, b, title) {
+  // A game still to play: its teams, away first, or who they can still be ({label, known: false}), no chances.
+  const row = t => cupRow(t.known ? '' : 'tbd', t.label, '');
+  return `<div class="match"${title ? ` title="${esc(title)}"` : ''}>${row(a)}${row(b)}</div>`;
+}
+
+function championBanner(fin) {
+  const [w, l] = fin.home.pts > fin.away.pts ? [fin.home, fin.away] : [fin.away, fin.home];
+  return `<div class="champ wide"><div class="s">NBA CUP CHAMPION</div><div class="n">${esc(w.name)}</div>
+    <div class="s">beat the ${esc(l.name)} ${esc(w.pts)}–${esc(l.pts)} in the final · ${esc(cupWhere(fin))}</div></div>`;
+}
+
+function cupBracket(cup, games) {
+  const played = g => g.winner != null;
+  const started = games.some(played);
+  const known = label => ({label, known: true}), open = label => ({label, known: false});
+  const quarters = c => cup.bracket[c].quarters;
+  const qfGames = games.filter(g => g.round === 'QF'), sfGames = games.filter(g => g.round === 'SF');
+  const fin = games.find(g => g.round === 'final');
+  const pairOf = ([a, b]) => qfGames.find(g => [g.home.team, g.away.team].sort().join() === [a.team, b.team].sort().join());
+
+  // Quarterfinals: the score once played, each team's chance before.
+  const qf = ['East', 'West'].flatMap(c => quarters(c).map(pair => {
+    const g = pairOf(pair);
+    return g && played(g) ? scoreBox(g) : oddsBox(pair[0], pair[1], 'win_qf');
+  })).join('');
+  // Semifinals: the score once played, the teams once on the schedule. Before the knockouts, the likeliest
+  // matchup: the likelier winner of each quarterfinal, with each one's chance to win the semifinal. In between,
+  // each quarterfinal's winner, or both its teams while it's still to play.
+  const likelier = ([a, b]) => (a.win_qf >= b.win_qf ? a : b);
+  const through = pair => { const g = pairOf(pair); return g && played(g) ? known(g.winner) : open(`${pair[0].team} or ${pair[1].team}`); };
+  const sf = ['East', 'West'].map(c => {
+    const g = sfGames.find(x => x.conference === c), [q1, q2] = quarters(c);
+    if (g) return played(g) ? scoreBox(g) : teamsBox(known(g.away.team), known(g.home.team), cupWhere(g));
+    return started ? teamsBox(through(q1), through(q2)) : oddsBox(likelier(q1), likelier(q2), 'win_sf');
+  }).join('');
+  // The final: the score once played, the teams once on the schedule, before the knockouts the likeliest champion.
+  const finalist = c => {
+    const g = sfGames.find(x => x.conference === c);
+    return g && played(g) ? known(g.winner) : open(g ? `${g.away.team} or ${g.home.team}` : `${c} winner`);
   };
-  if (cup.bracket) {
-    const qf = ['East', 'West'].flatMap(c => cup.bracket[c].quarters.map(([a, b]) => match(a, b, 'win_qf'))).join('');
-    // Semifinals: the two likeliest finalists from each conference.
-    const sf = ['East', 'West'].map(c => {
-      const top = cup.contenders.filter(t => t.conference === c).sort((a, b) => b.win_sf - a.win_sf).slice(0, 2);
-      return match(top[0], top[1], 'win_sf');
-    }).join('');
-    const best = cup.contenders[0];
-    $('cup-bracket').innerHTML = `<div class="bcol"><h4>QF · DEC 4–5</h4>${qf}</div>
-      <div class="bcol"><h4>SF · LIKELIEST FINALISTS</h4>${sf}</div>
-      <div class="bcol"><h4>CHAMPION</h4><div class="champ"><div class="s">MOST LIKELY</div>
-        <div class="n">${esc(best.name)}</div><div class="s">${p(best.champion)} to win the Cup</div></div></div>`;
+  const best = cup.contenders[0];
+  const last = fin ? `<h4>FINAL · ${cupDays([fin])}</h4>${played(fin) ? scoreBox(fin)
+      : teamsBox(known(fin.away.team), known(fin.home.team), cupWhere(fin))}`
+    : started ? `<h4>FINAL</h4>${teamsBox(finalist('East'), finalist('West'))}`
+    : `<h4>CHAMPION</h4><div class="champ"><div class="s">MOST LIKELY</div>
+        <div class="n">${esc(best.name)}</div><div class="s">${cupPct(best.champion)} to win the Cup</div></div>`;
+  const sfHead = sfGames.length ? `SF · ${cupDays(sfGames)}` : started ? 'SF' : 'SF · LIKELIEST MATCHUP';
+  return `${fin && played(fin) ? championBanner(fin) : ''}
+    <div class="bcol"><h4>${qfGames.length ? `QF · ${cupDays(qfGames)}` : 'QF'}</h4>${qf}</div>
+    <div class="bcol"><h4>${sfHead}</h4>${sf}</div>
+    <div class="bcol">${last}</div>`;
+}
+
+function knockoutResult(team, games) {
+  // How far a team got, from its last knockout game played: 'Won QF', 'Lost SF', 'Champion'... ('' before its first).
+  const last = games.filter(g => g.winner != null && (g.home.team === team || g.away.team === team)).pop();
+  if (!last) return '';
+  if (last.round === 'final') return last.winner === team ? '<span class="res-w">Champion</span>' : 'Lost final';
+  return `${last.winner === team ? 'Won' : 'Lost'} ${esc(last.round)}`;
+}
+
+function renderCup(cup) {
+  if (!cup.available) {
+    $('cup-bracket').innerHTML = '<div class="empty wide">No NBA Cup this season.</div>';
+    $('cup-odds').innerHTML = ''; $('cup-note').textContent = ''; $('cup-final').textContent = '';
+    return;
   }
-  $('cup-odds').innerHTML = cup.contenders.map(t => `<tr><td class="t">${esc(t.team)}</td><td>${p(t.win_qf)}</td>
-    <td>${p(t.win_sf)}</td><td>${heat(t.champion)}</td></tr>`).join('');
+  const games = cup.knockouts ?? [];
+  const fin = games.find(g => g.round === 'final');
+  $('cup-final').textContent = fin && fin.arena ? ` · final at ${fin.arena}, ${cupDay(fin.date)}` : '';
+  // Before the field is set: how far the group stage has got (a server started before the Cup results doesn't say).
+  const gg = cup.group_games;
+  const counted = !gg ? '' : gg.played ? `Group stage under way: ${esc(gg.played)} of ${esc(gg.total)} group games played. `
+    : `No group game played yet (${esc(gg.total)} to play). `;
+  const old = cup.knockouts === undefined
+    ? '<div class="note wide">this dashboard server predates the Cup results: restart nba dashboard</div>' : '';
+  $('cup-bracket').innerHTML = (cup.bracket ? cupBracket(cup, games)
+    : `<div class="empty wide">${counted}The bracket is drawn once every group game is final.</div>`) + old;
+  // Once a knockout game is played, the odds are from before the knockouts, next to how far each team got.
+  const before = cup.odds_as_of;
+  $('cup-head').innerHTML = `<th>${before ? 'Odds before the knockouts' : 'Cup win odds'}</th><th>Win QF</th><th>Win SF</th>`
+    + `<th>Champion</th>${before ? '<th>Result</th>' : ''}`;
+  const heat = v => `<span class="heat" style="background:rgba(34,211,238,${(0.06 + v * 0.6).toFixed(2)})">${cupPct(v)}</span>`;
+  $('cup-odds').innerHTML = cup.contenders.map(t => `<tr><td class="t">${esc(t.team)}</td><td>${cupPct(t.win_qf)}</td>
+    <td>${cupPct(t.win_sf)}</td><td>${heat(t.champion)}</td>${before ? `<td>${knockoutResult(t.team, games)}</td>` : ''}</tr>`).join('');
+  $('cup-note').textContent = `${cup.sims.toLocaleString()} simulated Cups `
+    + (before ? `from when the knockouts began (${cupDay(before)}). Result is how far each team got.` : 'from the results so far.');
 }
 
 async function loadTonight(date) {
   try {
     const t = await getJSON('/api/tonight' + (date ? '?date=' + date : ''));
     renderTonight(t);
+    markSoon();   // another day's cards can be taller or shorter: the sections below them have moved
     loadChallenger(t.date);
   } catch (err) {
     $('subtitle').textContent = 'Could not load that day: ' + err.message;
@@ -446,19 +660,76 @@ async function load() {
   if (cup.status === 'fulfilled') draw('cup', () => renderCup(cup.value));
   if (po.status === 'fulfilled') draw('playoffs', () => renderPlayoffs(po.value));
   if (status.status === 'fulfilled') draw('status', () => renderSidebar(status.value));
+  if (status.status === 'fulfilled') draw('how it works', () => renderHow(status.value));
   if (tonight.status === 'fulfilled') draw('tonight', () => { renderTonight(tonight.value); loadChallenger(tonight.value.date); });
   if (health.status === 'fulfilled') draw('health', () => renderHealth(health.value));
   if (log.status === 'fulfilled') draw('log', () => renderLog(log.value));
   if (health.status === 'fulfilled' && log.status === 'fulfilled') draw('kpis', () => renderKpis(health.value, log.value));
   if (failed.length) $('subtitle').textContent = 'Some data failed to load: ' + failed.join(', ');
+  markSoon();   // the sections have their content now, so they're where they'll stay
   loadChallengerHealth();
 }
 
-const links = [...document.querySelectorAll('nav a[href]')];
-const io = new IntersectionObserver(es => es.forEach(e => {
-  if (e.isIntersecting) links.forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + e.target.id));
-}), {rootMargin: '-40% 0px -55% 0px'});
-document.querySelectorAll('section').forEach(s => io.observe(s));
+// --- the menu: it marks the section at the top of the screen ---
+// On a computer the menu is a column at the left; on a phone it's a bar across the top (style.css), and its
+// height goes into --bar, so a section jumped to from the menu stops just below it. The section marked is the
+// first one still reaching below a line just under where a jump stops: at the top of the page that's Tonight,
+// whatever the height of the window. A section picked in the menu stays marked until the page is scrolled by hand.
+const menuLinks = [...document.querySelectorAll('nav a[href^="#"]')];
+const STILL_MS = 600;   // a scroll this long after the last one (or after a click in the menu) is a new one
+let picked = null, lastMove = 0, barShown = null, markQueued = false;
 
+function sectionAtTop(spans, line, atEnd) {
+  // The id to mark, from each section's [id, top, bottom] in page order, in pixels from the top of the window:
+  // the first section reaching below `line`, or the last one once the page is scrolled to its end (the last
+  // sections may be too short ever to reach the top of a tall window).
+  if (!spans.length) return null;
+  if (atEnd) return spans[spans.length - 1][0];
+  return (spans.find(([, , bottom]) => bottom > line) ?? spans[spans.length - 1])[0];
+}
+
+function markSection() {
+  const aside = document.querySelector('aside'), root = document.documentElement;
+  const box = aside?.getBoundingClientRect();
+  const bar = box && box.width > innerWidth / 2 ? Math.round(box.height) : 0;   // 0 for the column at the left
+  if (bar !== barShown) { root.style.setProperty('--bar', bar + 'px'); barShown = bar; }
+  const sections = [...document.querySelectorAll('main section[id]')];
+  if (!sections.length) return;
+  const spans = sections.map(s => { const r = s.getBoundingClientRect(); return [s.id, r.top, r.bottom]; });
+  const line = (parseFloat(getComputedStyle(sections[0]).scrollMarginTop) || bar) + 48;
+  const atEnd = scrollY > 0 && scrollY + innerHeight >= root.scrollHeight - 2;
+  const id = picked ?? sectionAtTop(spans, line, atEnd);
+  menuLinks.forEach(a => {
+    const on = a.getAttribute('href') === '#' + id;
+    a.classList.toggle('on', on);
+    if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+  });
+}
+
+function markSoon() {
+  // Once a frame at most, however fast the scroll events come.
+  if (markQueued) return;
+  markQueued = true;
+  requestAnimationFrame(() => { markQueued = false; markSection(); });
+}
+
+menuLinks.forEach(a => a.addEventListener('click', () => {
+  picked = a.getAttribute('href').slice(1);
+  lastMove = Date.now();
+  markSoon();
+}));
+// The jump to a section picked in the menu scrolls the page. Scrolling by hand (a wheel or trackpad, a finger,
+// the keyboard, or the scroll bar once the page has been still) makes the menu follow the page again.
+for (const type of ['wheel', 'touchstart', 'keydown']) addEventListener(type, () => { picked = null; markSoon(); }, {passive: true});
+addEventListener('scroll', () => {
+  if (Date.now() - lastMove > STILL_MS) picked = null;
+  lastMove = Date.now();
+  markSoon();
+}, {passive: true});
+addEventListener('resize', markSoon);
+markSoon();   // the bar's height now, before the first answers come in
+
+renderHow(null);
+if (innerWidth > 980) $('how').open = true;   // on a phone it starts closed, so the games come first
 load();
 setInterval(load, 5 * 60 * 1000);  // refresh every 5 minutes

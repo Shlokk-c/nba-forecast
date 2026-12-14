@@ -62,11 +62,11 @@ A run that saved, refreshed or found nothing open never ends the day. Neither do
 Games at 7:30, 8:00 and 10:00 PM ET.
 
 - **Until 6:15 PM ET, every check waits:** `3 open; first tip 7:30 PM ET; runs from 6:30 PM ET (5:30 PM CST)`.
-- **6:15 PM ET:** the window opens in 15 minutes. This check keeps the Mac awake (`caffeinate -i`, capped at about 51 minutes) and sleeps until 6:30, so a Mac on battery can't doze through the start.
+- **6:15 PM ET:** the window opens in 15 minutes. This check keeps the Mac awake (`caffeinate -i`, capped at about 51 minutes) and sleeps until 6:30, so a Mac on battery can't doze through the start. A closed lid still sleeps it: see [Keep the Mac awake](#keep-the-mac-awake).
 - **6:30 PM ET, lock run 1 of 4,** started by the 6:15 check when it wakes: download, data checks, the injury report, then the models. The newest report is under an hour old, so all three games are saved by elo, margin and margin2.
 - **6:45 PM ET:** nothing is open, and Dec 4 has games stored, so there's no refresh either: it waits. No notification: a normal day sends none.
 
-`nba auto status` then shows `Saved: 3 of 3 at 5:31 PM CST`, and the dashboard's sidebar row says `saved 5:31 PM · 3/3` in green.
+`nba auto status` then shows `Saved: elo, margin and margin2 3 of 3 at 5:31 PM CST`, and the dashboard's sidebar row says `saved 6:31 PM ET · 3/3` in green (in Eastern time, like the rest of the page). Models that saved at different times, or saved fewer games, get a part each: `Saved: elo and margin 6 of 6 at 1:55 PM CST · margin2 4 of 6 at 2:37 PM CST` (Dec 13, below).
 
 ## A deferral, then the last chance
 
@@ -98,9 +98,29 @@ The same rule gives a 9:30 AM ET start for the 10:30 AM ET game on Sun Jan 17, 2
 
 **Woken at 8:10 PM ET instead.** Only the 10:00 PM game is open. The checks wait until 9:00 PM ET, then save it.
 
+**Asleep during the run: Sun Dec 13, 2026.** Six games, the first at 3:00 PM ET (2:00 PM CST). The lock run started at 1:29 PM CST and ended at 2:37 PM CST, but its own clock, which stops while the Mac sleeps, counted 66 seconds of work: the Mac slept through most of it. elo and margin saved all six games at 1:55 PM CST. margin2, which saves when its own build finishes, saved at 2:37 PM CST, after the 2:00 and 2:30 PM CST games had tipped, so it has 4 of the 6. Those 4 came 42 minutes after margin's, more than the 15 minutes the head-to-head allows, so they're left out of it. No game went unsaved, so nothing is red, but the day reads amber:
+
+```text
+Today, Sun Dec 13 (ET): 6 game(s) · first tip 3:00 PM ET (2:00 PM CST) · 6 saved by elo and margin
+  Saved: elo and margin 6 of 6 at 1:55 PM CST · margin2 4 of 6 at 2:37 PM CST
+  Tries: 1 of 4 · 1:29 PM CST lock saved (7 requests, 66 s of work over 1 h 8 min: the Mac slept)
+```
+
+The dashboard row says `saved 2:55 PM ET · 6/6 · margin2 4/6` in amber, and `nba status` and `nba today` say `Dec 13: 6 of 6 games saved at 1:55 PM CST; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it saved), more than 15 min after margin, so those 4 are left out of the head-to-head`. When margin2 saves every game but too late for the head-to-head, the row ends `margin2 late` instead. The `Last game days` line marks such a day too: `Dec 13 6/6 (margin2 4/6)`. With margin2 turned off in `config.yaml`, its saves are neither shown nor counted.
+
 **Lid opened at 12:20 AM ET on Dec 4.** Dec 3 is over in Eastern time, so D is now Dec 4. Its first tip is 7:00 PM ET, so the checks wait until 6:00 PM ET. Nothing is saved with an overnight injury report.
 
 A run still going at midnight ET saves nothing: it's told which day it's for, and the lock step refuses once that day is over.
+
+## Keep the Mac awake
+
+No check runs while the Mac sleeps, and the `caffeinate -i` a check holds only stops idle sleep. So on a game day, keep the Mac plugged in, with the lid open, from when the window opens (an hour before the first game) until the first tip-off.
+
+- **A closed lid** sleeps a laptop with no external display, on power or battery, and no `caffeinate` flag stops that.
+- **On battery,** the Mac sleeps on its own soon after the screen goes dark (5 minutes after its last use, on this Mac), even with the lid open, unless an app is holding it awake. So it can be asleep before the check that would have held it. On power this Mac never sleeps on its own (`pmset -g custom` shows `sleep 0` under AC Power), so plugged in with the lid open it stays awake, even once the screen goes dark.
+- **Dec 12 and Dec 13, 2026** were both on battery, with the lid closed through the lock run (`pmset -g log`). The Mac woke for a few seconds at a time, and each run crept forward in those wakes:
+  - **Sat Dec 12:** the lock run started at 3:38 PM CST, 22 minutes before the first tip, and saved at 5:27 and 5:35 PM CST, after Milwaukee at Memphis had tipped, so each model has 7 of the 8 games.
+  - **Sun Dec 13:** elo and margin saved at 1:55 PM CST, 5 minutes before the first tip. margin2 saved 42 minutes later, after 2 games had tipped, and too late for the head-to-head ([above](#the-mac-was-asleep)).
 
 ## Days that change: the NBA Cup knockouts
 
@@ -146,7 +166,7 @@ A deferral, a busy database (`db_locked`), a run that took too long and a run cu
 A run starts only when `src`, `config.yaml`, `pyproject.toml` and `uv.lock` are committed and the project is on `main`. A forecast can't be saved by code that is half-edited or from another branch. When the guard stops a due run:
 
 - the run is skipped as `code_not_committed`, which isn't a try;
-- `nba auto status` says `not saved: code not committed`, in red;
+- the dashboard row says `not saved: code not committed`, in red, and `nba auto status` names the change (`uncommitted changes in src`);
 - one notice a day says `Today's forecasts won't be saved automatically: uncommitted changes in src. Commit on main, or run nba update yourself.`
 
 Every start and end record keeps the commit the code was at.
@@ -193,5 +213,7 @@ Nothing is installed by the change itself. To turn it on:
 - `launchd.log`: the check's own output, trimmed once it passes 1 MB.
 
 Leave `data/auto/` in place while the job is on. launchd opens `launchd.log` there to start each check, so without the folder the checks may not start, and nothing would record why. `nba auto status` would show `no check since ...`. `nba update`, `nba today` and `nba auto install` make the folder again.
+
+**One job per Mac.** The job runs the copy of the project it was installed from, with that copy's database. In any other copy (a second checkout of the project, say), `nba status` and `nba auto status` say `the job runs the copy in ~/Projects/NBA Model, not this one; nothing needs doing here`, and the dashboard row says `in another folder`. Don't run `nba auto install` or `nba auto remove` there: there is only the one job, so installing would move it to that copy and removing would turn it off. If the copy it runs is gone, or has no `.venv`, the row turns red (`not running`) and `nba status` says which command fixes it.
 
 If `launchctl bootstrap` fails, `nba auto install` says so and points to Login Items & Extensions: macOS gives the same error for a job switched off there. The plist stays in `~/Library/LaunchAgents`, so launchd loads it at the next login; `nba auto remove` deletes it. `nba auto remove` deletes the plist only once launchd has let go of the job; if it hasn't, it says so and names the command that does.
