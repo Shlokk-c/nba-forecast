@@ -493,7 +493,9 @@ class Outcome:
     outcome: str
     detail: str = ""
     saved: dict = field(default_factory=dict)      # forecasts saved by this run, per model
+    locked_at: dict = field(default_factory=dict)  # each model's newest lock time among D's forecasts (UTC)
     gaps: dict = field(default_factory=dict)       # D's games still to tip with no forecast, per model
+    tipped: dict = field(default_factory=dict)     # of those gaps, games that tipped while the models ran
     skipped: dict = field(default_factory=dict)    # models that ran without forecasts or weren't locked, and why
     report: str | None = None                      # the newest report with rows for D
     report_current: bool | None = None
@@ -598,7 +600,9 @@ def download_and_save(conn, run: Run) -> Outcome:
 
 def save_with_report(conn, run: Run) -> Outcome:
     """Fetch the injury report; hold off once without a current one (unless this is the last
-    chance); stop if the run is already 20 minutes old; then lock under the usual rule."""
+    chance); stop if the run is already 20 minutes old; then lock under the usual rule. A game
+    still to tip when the models start is a gap for each model that hadn't saved it when it
+    tipped. That count and the lock times are extras: an error in them is printed and ignored."""
     cfg, day = run.cfg, run.day
     fetch_report(conn, run)
     now = forecast.utc_now()
@@ -614,13 +618,29 @@ def save_with_report(conn, run: Run) -> Outcome:
     closed = window_closed(conn, cfg, day)
     if closed:
         return closed
+    to_tip = guarded(run, "list the games still to tip", lambda: ids_still_to_tip(conn, cfg, day), set())
     run.say("Running the models...")
     models, saved = forecast.run_and_lock(conn, cfg, day=day)
     run.say("Prediction log: " + ", ".join(f"{n} {m}" for m, n in saved.items()) + " new forecast(s) saved.")
-    state = read_day(conn, cfg, day)
-    gaps = missing_by_model(state, forecast.utc_now(), list(models) + list(models.skipped))
-    return Outcome(SAVED, ", ".join(f"{m} {n}" for m, n in saved.items()), saved=dict(saved), gaps=gaps,
+    state, now = read_day(conn, cfg, day), forecast.utc_now()
+    names = list(models) + list(models.skipped)
+    upcoming = missing_by_model(state, now, names)
+    gaps = guarded(run, "count the games that tipped while the models ran",
+                   lambda: missing_by_model(state, now, names, to_tip), upcoming)
+    locked_at = guarded(run, "read the lock times", lambda: newest_locks(conn, day, names), {})
+    return Outcome(SAVED, ", ".join(f"{m} {n}" for m, n in saved.items()), saved=dict(saved), locked_at=locked_at,
+                   gaps=gaps, tipped={m: n - upcoming[m] for m, n in gaps.items() if n > upcoming[m]},
                    skipped=dict(models.skipped), report=report, report_current=current)
+
+
+def guarded(run: Run, what: str, step: Callable, fallback):
+    """step(), or `fallback` when it raises: the error is printed (to the day's log) and the run
+    goes on. For the extras a lock run records, which must never cost it a good save."""
+    try:
+        return step()
+    except Exception as error:
+        run.say(f"Couldn't {what} ({type(error).__name__}: {error}); going on without it.")
+        return fallback
 
 
 def window_closed(conn, cfg: Config, day: date) -> Outcome | None:
@@ -658,10 +678,31 @@ def fetch_report(conn, run: Run) -> None:
         run.say(f"Couldn't read the injury report: {error}")
 
 
-def missing_by_model(state: DayState, now: datetime, names) -> dict[str, int]:
-    """For each model, how many of D's games still to tip have no forecast from it."""
-    upcoming = [g for g in state.games if g.status == "scheduled" and g.tip is not None and g.tip > now]
-    return {name: sum(1 for g in upcoming if name not in g.models) for name in dict.fromkeys(names)}
+def missing_by_model(state: DayState, now: datetime, names, to_tip=()) -> dict[str, int]:
+    """For each model, how many of D's games still to tip have no forecast from it. `to_tip`
+    (game ids) adds the games still to tip when the models started: one that tipped before a
+    model saved it counts against that model too."""
+    counted = set(to_tip) | {g.game_id for g in still_to_tip(state, now)}
+    return {name: sum(1 for g in state.games if g.game_id in counted and name not in g.models)
+            for name in dict.fromkeys(names)}
+
+
+def still_to_tip(state: DayState, now: datetime) -> list[Game]:
+    """D's games still to tip: scheduled, with a readable tip later than now."""
+    return [g for g in state.games if g.status == "scheduled" and g.tip is not None and g.tip > now]
+
+
+def ids_still_to_tip(conn, cfg: Config, day: date) -> set[str]:
+    """The ids of D's games still to tip now: a lock run reads them just before the models start."""
+    return {g.game_id for g in still_to_tip(read_day(conn, cfg, day), forecast.utc_now())}
+
+
+def newest_locks(conn, day: date, names) -> dict[str, str]:
+    """Each model's newest lock time among D's saved forecasts (a UTC stamp), for the end record:
+    it shows when a model saved later than the others."""
+    newest = dict(conn.execute("SELECT p.model, MAX(p.locked_at_utc) FROM predictions p JOIN games g "
+                               "ON g.game_id = p.game_id WHERE g.game_date = ? GROUP BY p.model", (day.isoformat(),)))
+    return {name: newest[name] for name in dict.fromkeys(names) if newest.get(name)}
 
 
 def stale_games(conn, day: date) -> list[tuple[date, str]]:
@@ -945,7 +986,8 @@ def finish_try(cfg, p, day, decision, run_id, commit, result) -> None:
     games = open_games(state, now)
     if result.get("outcome") == SAVED and games:
         result = {**result, "outcome": "required_missing", "detail": required_missing(state, games)}
-    keys = ("outcome", "detail", "saved", "gaps", "skipped", "report", "report_current", "requests", "seconds")
+    keys = ("outcome", "detail", "saved", "locked_at", "gaps", "tipped", "skipped", "report", "report_current",
+            "requests", "seconds")
     end = {"event": "end", "run_id": run_id, "day": day.isoformat(), "kind": decision.action, "at": stamp(now),
            "commit": commit, **{k: result[k] for k in keys if k in result}}
     autorun_entry.append_record(p.runs, end)
@@ -1093,13 +1135,15 @@ def late_games(late: list[datetime]) -> str:
 
 
 def saved_warning(cfg: Config, day: date, end: dict) -> str:
-    """'Dec 3 saved, but margin2 missed 3 games (reason) · without a current injury report
-    (newest: Dec 3, 12:00 AM ET).' '' for a clean save."""
+    """'Dec 3 saved, but margin2 missed 3 game(s) (reason) · without a current injury report
+    (newest: Dec 3, 12:00 AM ET).' The reason is why the challenger was skipped, or that it
+    finished after the games tipped. '' for a clean save."""
     challenger = forecast.challenger_model(cfg)
     turned_off = challenger == forecast.CHALLENGER and not cfg.margin2.enabled   # the owner's choice, not a problem
     problems = []
     missed = (end.get("gaps") or {}).get(challenger, 0)
-    why = (end.get("skipped") or {}).get(challenger)
+    tipped = (end.get("tipped") or {}).get(challenger, 0)
+    why = (end.get("skipped") or {}).get(challenger) or tipped_text(missed, tipped)
     if (missed or why) and not turned_off:
         problems.append(f"{challenger} missed {missed} game(s)" + (f" ({why})" if why else ""))
     if end.get("report_current") is False:
@@ -1107,6 +1151,14 @@ def saved_warning(cfg: Config, day: date, end: dict) -> str:
     if not problems:
         return ""
     return f"{short_date(day)} saved, but " + " · ".join(problems) + "."
+
+
+def tipped_text(missed: int, tipped: int) -> str:
+    """Why the challenger missed games that tipped while the models ran ('' when none did):
+    'finished after they tipped', or 'finished after 1 of them tipped' when it missed others too."""
+    if not missed or not tipped:
+        return ""
+    return "finished after they tipped" if tipped >= missed else f"finished after {tipped} of them tipped"
 
 
 def code_notice(kind: str | None, problem: str) -> str:

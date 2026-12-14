@@ -282,7 +282,7 @@ def test_margin2_through_the_command_line(db, models, tmp_path, run_cli, monkeyp
     assert "before margin2's correction for absences already in each team's results" in out.output
     shown = next(forecast.slate(models["margin2"].predictions, TODAY).itertuples())
     label, points = forecast.reasons_for(models["margin2"], shown)[0]
-    assert f"{points:+.1f} {label}" in out.output
+    assert f"{points:+.1f}".replace("-", "−") + f" {label}" in out.output   # a minus as Spread writes it
     # Each listed player costs his number times this game's injury_points (never the NaN scalar).
     fc = models["margin2"]
     lists = [(name, points) for row in forecast.slate(fc.predictions, TODAY).itertuples()
@@ -300,6 +300,9 @@ def test_margin2_through_the_command_line(db, models, tmp_path, run_cli, monkeyp
     assert ("margin vs margin2 on 0 games both locked and graded: Brier — vs — (difference —); 4 more pending"
             in out.output)
     assert "not yet: 0 of 500 shared games" in out.output
+    lines = out.output.splitlines()   # the dashboard's sentence, just above the numbers
+    i = [n for n, line in enumerate(lines) if line.startswith("margin vs margin2 on 0 games")][0]
+    assert lines[i - 1] == "Shared games so far: 0 of the 500 that decide the switch; too early to call."
     conn.execute("UPDATE games SET status = 'final', home_pts = 110, away_pts = 100 WHERE game_date = ?", (TODAY,))
     conn.commit()
     out = run_cli(cfg, "log")
@@ -681,6 +684,7 @@ def test_after_the_switch_each_model_is_named_by_its_role(db, models, tmp_path, 
     out = run_cli(cfg, "log")
     assert out.exit_code == 0 and "margin2 vs margin on 0 games" in out.output
     assert "Switch rule: does not apply: it is for margin2 replacing margin, and main_model is margin2" in out.output
+    assert "Shared games so far" not in out.output   # no progress to show toward a rule that doesn't apply
 
 
 def test_margin2s_health_never_points_to_the_final_test(db, tmp_path, dashboard, monkeypatch):
@@ -732,6 +736,7 @@ def test_the_commands_lock_elo_and_margin_before_margin2_is_built(command, db, t
     saved = {"today": "Prediction log: 12 new forecast(s) saved (4 elo, 4 margin, 4 margin2)",
              "update": "Prediction log: 4 elo, 4 margin, 4 margin2 new forecast(s) saved."}
     assert saved[command] in out.output
+    assert "Locked for Nov 23: elo 4/4 · margin 4/4 · margin2 4/4" in out.output.splitlines()
 
 
 @pytest.mark.parametrize("broken", ["margin", "margin2"])
@@ -820,6 +825,7 @@ def test_update_names_the_models_it_found_locked_when_margin2_failed(failure, db
     cfg = config_for(db, tmp_path / "reports", raw_cache_dir=tmp_path / "raw")
     first = run_cli(cfg, "update")
     assert first.exit_code == 0 and "Prediction log: 4 elo, 4 margin" in first.output, first.output
+    assert "Locked for Nov 23: elo 4/4 · margin 4/4 · margin2 0/4" in first.output.splitlines()   # margin2's 0 shows
     out = run_cli(cfg, "update")
     assert out.exit_code == 0, out.output
     assert "Not saved to the prediction log: every game left today is already locked by elo and margin." in out.output

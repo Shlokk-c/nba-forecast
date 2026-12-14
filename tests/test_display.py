@@ -2,12 +2,16 @@
 and `nba today` grading a past day on the forecasts saved before tip-off. (The dashboard page's
 playoff order and grading are checked in test_dashboard_page.py.)"""
 
+import io
 import re
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 
 import pandas as pd
+from rich.cells import cell_len
 from rich.console import Console
 from test_dashboard import fake_league, log_state
 from test_forecast import SETTINGS, at, league_in
@@ -108,3 +112,135 @@ def test_today_for_a_past_day_grades_the_forecast_saved_before_tip_off(tmp_path,
     assert len(others) == 3 and all(row(g).rstrip().endswith(f" {score(g)} (not locked) │") for g in others.itertuples())
     assert lines[won.game_id] in output and lines[lost.game_id] in output
     assert "Finished games are graded on the forecast saved before tip-off." in " ".join(out.output.split())
+
+
+# --- `nba today` in a normal Terminal window, which opens 80 columns wide ---------------------
+
+def cells(line, bar):
+    return [c.strip() for c in line.strip()[1:-1].split(bar)]
+
+
+def table_in(lines):
+    """A printed table's header and rows as lists of cells; a row wrapped onto more lines is joined up."""
+    header = next(cells(line, "┃") for line in lines if line.startswith("┃"))
+    rows = []
+    for line in (line for line in lines if line.startswith("│")):
+        row = cells(line, "│")
+        if row[0] or not rows:
+            rows.append(row)
+        else:
+            rows[-1] = [f"{a} {b}".strip() for a, b in zip(rows[-1], row)]
+    return header, [dict(zip(header, row)) for row in rows]
+
+
+def test_today_fits_an_80_column_window(tmp_path, monkeypatch):
+    db = tmp_path / "nba.sqlite"
+    cfg, first_unplayed = fake_league(db)
+    with closing(sqlite3.connect(db)) as conn:
+        last_night = conn.execute("SELECT MAX(game_date) FROM games WHERE status = 'final'").fetchone()[0]
+    monkeypatch.setattr(forecast, "utc_now", lambda: datetime.fromisoformat(f"{first_unplayed}T12:00:00+00:00"))
+    monkeypatch.setattr(cli, "load_config", lambda: cfg)
+
+    def today(width, *args):
+        monkeypatch.setattr(cli, "console", Console(width=width))
+        out = CliRunner().invoke(cli.app, ["today", *args])
+        assert out.exit_code == 0, out.output
+        return out.output.splitlines()
+
+    reasons = []
+    for args in ((), ("--date", last_night)):   # tonight's games, then last night's finished ones
+        wide, narrow = today(200, *args), today(80, *args)
+        header, games = table_in(wide)   # 200 columns: the table as it has always been, Why in it
+        assert header == ["Tip (ET)", "Matchup", "Win prob", "Elo", "Spread", "Proj.", "Why", "Result"]
+        assert len(games) == 5 and "Why, in points for each pick:" not in wide
+        reasons += [g["Why"] for g in games]
+        finished = all(g["Result"] for g in games)
+        assert finished == bool(args)
+
+        assert all(cell_len(line) <= 80 for line in narrow) and "…" not in "\n".join(narrow)
+        header, shown = table_in(narrow)   # 80 columns: no Why, a Result column only once games are final
+        assert header == ["Tip (ET)", "Matchup", "Win prob", "Elo", "Spread"] + (
+            ["Result"] if finished else ["Proj."])
+        assert shown == [{col: g[col] for col in header} for g in games]   # every cell whole, Spread and Elo too
+        below = narrow.index("Why, in points for each pick:")
+        assert narrow[below + 1:below + 6] == [
+            f"  {g['Matchup']}: {g['Why']}" + (f" (projected {g['Proj.']})" if finished else "") for g in games]
+    assert any("−" in why for why in reasons)   # a minus as Spread writes it, −3.7, never -3.7
+    assert not any(re.search(r"(^|\s)-\d", why) for why in reasons)
+
+
+TITLE = "Sunday, Dec 13 · 3 games · margin model · results through 2026-12-12"
+COLUMNS = ["Tip (ET)", "Matchup", "Win prob", "Elo", "margin2", "Spread", "Proj.", "Why", "Result"]
+GAMES = [("3:00 PM", "BOS @ BKN", "BOS 81%", "80%", "78%", "BOS −11.2", "107–118", "+7.5 strength, +3.1 rest, −1.2 injuries"),
+         ("7:30 PM", "TOR @ OKC", "OKC 88%", "84%", "90%", "OKC −13.5", "104–118", "+9.9 strength, +2.3 home, +1.1 form"),
+         ("10:00 PM", "HOU @ LAC", "HOU 55%", "48%", "61%", "HOU −1.5", "112–110", "+2.1 strength, −2.3 road, +1.3 rest")]
+FINALS = ["110–121 [green]hit[/]", "117–110 [dim](not locked)[/]", "115–112 [red]miss[/]"]   # as _grade marks them
+
+
+def slate(cup=False, finals=False):
+    """`nba today`'s rows for three games with margin2's column, as the command builds them."""
+    rows = []
+    for (tip, game, *numbers), final in zip(GAMES, FINALS):
+        tag = " · Cup" if cup else ""
+        rows.append(dict(zip(COLUMNS, [tip, game + tag, *numbers, final if finals else ""]), game=game, tag=tag))
+    return rows
+
+
+def printed(rows, width):
+    """What `nba today` prints for `rows` in a window `width` columns wide: the table, then the lines under it."""
+    table, under = cli._today_layout(TITLE, COLUMNS, rows, width)
+    console = Console(width=width, record=True, file=io.StringIO())
+    console.print(table)
+    for line in under:
+        console.print(line, highlight=False)
+    return console.export_text().splitlines()
+
+
+def test_a_narrow_today_moves_what_doesnt_fit_under_the_table():
+    lines = printed(slate(), 80)   # tonight, with margin2's column: only Why moves
+    header, rows = table_in(lines)
+    assert header == ["Tip (ET)", "Matchup", "Win prob", "Elo", "margin2", "Spread", "Proj."]
+    assert [r["Spread"] for r in rows] == ["BOS −11.2", "OKC −13.5", "HOU −1.5"]
+    assert lines[-4:] == ["Why, in points for each pick:", "  BOS @ BKN: +7.5 strength, +3.1 rest, −1.2 injuries",
+                          "  TOR @ OKC: +9.9 strength, +2.3 home, +1.1 form",
+                          "  HOU @ LAC: +2.1 strength, −2.3 road, +1.3 rest"]
+
+    lines = printed(slate(cup=True, finals=True), 80)   # a Cup night, played: the tags and projections move too
+    header, rows = table_in(lines)
+    assert header == ["Tip (ET)", "Matchup", "Win prob", "Elo", "margin2", "Spread", "Result"]
+    assert [r["Matchup"] for r in rows] == ["BOS @ BKN", "TOR @ OKC", "HOU @ LAC"]
+    assert [r["Result"] for r in rows] == ["110–121 hit", "117–110 (not locked)", "115–112 miss"]   # wrapped, whole
+    assert lines[-3:] == ["  BOS @ BKN · Cup: +7.5 strength, +3.1 rest, −1.2 injuries (projected 107–118)",
+                          "  TOR @ OKC · Cup: +9.9 strength, +2.3 home, +1.1 form (projected 104–118)",
+                          "  HOU @ LAC · Cup: +2.1 strength, −2.3 road, +1.3 rest (projected 112–110)"]
+    for lines in (printed(slate(), 80), printed(slate(cup=True, finals=True), 80)):
+        assert all(cell_len(line) <= 80 for line in lines) and "…" not in "\n".join(lines)
+
+    lines = printed(slate(finals=True), 70)   # too narrow to wrap a Result between words: it moves as well
+    header, rows = table_in(lines)
+    assert header == ["Tip (ET)", "Matchup", "Win prob", "Elo", "margin2", "Spread"] and "…" not in "\n".join(lines)
+    under = lines[lines.index("Why, in points for each pick:") + 1:]   # lines this long wrap
+    assert " ".join(" ".join(under).split()) == (
+        "BOS @ BKN: +7.5 strength, +3.1 rest, −1.2 injuries (projected 107–118) · final 110–121 hit "
+        "TOR @ OKC: +9.9 strength, +2.3 home, +1.1 form (projected 104–118) · final 117–110 (not locked) "
+        "HOU @ LAC: +2.1 strength, −2.3 road, +1.3 rest (projected 112–110) · final 115–112 miss")
+
+
+def test_a_very_narrow_today_cuts_cells_rather_than_columns():
+    lines = printed(slate(cup=True, finals=True), 60)
+    header, rows = table_in(lines)
+    assert len(header) == 6 and len(rows) == 3 and all(cell_len(line) <= 60 for line in lines)
+    table = [line for line in lines if line[:1] in "┏┃┡│└"]
+    assert all(line.rstrip()[-1] in "┓┃┩│┘" for line in table)   # every row ends at the table's right edge
+
+
+def test_a_wide_today_is_the_table_it_always_was():
+    rows = slate(cup=True, finals=True)
+    table, under = cli._today_layout(TITLE, COLUMNS, rows, 120)
+    assert under == [] and [c.header for c in table.columns] == COLUMNS
+    assert [c.no_wrap for c in table.columns] == [col != "Why" for col in COLUMNS]
+    assert all(c.min_width is None for c in table.columns) and table.min_width is None
+
+
+def test_reasons_are_signed_as_the_spread_is():
+    assert [cli._signed(p) for p in (7.46, -1.34, 0.0, -12.0)] == ["+7.5", "−1.3", "+0.0", "−12.0"]

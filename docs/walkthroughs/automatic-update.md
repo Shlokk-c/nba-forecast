@@ -126,7 +126,7 @@ Every outcome goes into `data/auto/runs.jsonl`, and every run's output into `dat
 | A lock run didn't save, and no automatic try can start 10 minutes or more before a game still to tip | The same notice, ending `No more automatic tries in time today: run nba update before ...` |
 | A lock run didn't save, and the next automatic try comes too late for a game (Christmas: the Mac wakes at 11:50 AM ET, that try fails, and the next can start only at 1:30 PM ET, in the 2:30 game's window) | `Dec 25 forecasts aren't saved yet: stats.nba.com didn't answer (10:50 AM CST). Next try 12:30 PM CST, too late for the 11:00 AM CST game: run nba update before 11:00 AM CST.` |
 | A recent game has no final score (Dec 2's MIN @ LAC, still being played) | `Nothing saved for Dec 3: MIN @ LAC (Dec 2) still has no final score. If it was postponed, saving stays blocked through Dec 5.` |
-| Saved, but the challenger missed games, or there was no current report | `Dec 3 saved, but margin2 missed 3 game(s) (...)` |
+| Saved, but the challenger missed games (it was skipped, or a game tipped before it saved), or there was no current report | `Dec 3 saved, but margin2 missed 2 game(s) (finished after they tipped).` |
 | The check itself can't run (a broken import, a `config.yaml` that doesn't load, a crash) | `The automatic update can't run: <the error>. Details: data/auto/launchd.log.` |
 
 A deferral, a busy database (`db_locked`), a run that took too long and a run cut off by sleep all count as lock runs that didn't save. Three things are skipped instead, and use no try:

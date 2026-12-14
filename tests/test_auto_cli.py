@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import pytest
 from conftest import synthetic_games
+from rich.cells import cell_len
 from rich.console import Console
 from typer.testing import CliRunner
 
@@ -104,8 +105,9 @@ def test_today_with_the_job_off_saves_as_before(nba):
     out = nba("today")
     assert out.exit_code == 0, out.output
     assert nba.locked() == {"elo": 5, "margin": 5}
-    assert "Prediction log: 10 new forecast(s) saved (5 elo, 5 margin); 5 margin forecasts locked for 2024-02-15." \
-        in out.output
+    lines = out.output.splitlines()
+    i = lines.index("Prediction log: 10 new forecast(s) saved (5 elo, 5 margin).")
+    assert lines[i + 1] == "Locked for Feb 15: elo 5/5 · margin 5/5"   # each model's count, under it
     assert "Automatic update" not in out.output   # off, and nothing to look at
 
 
@@ -115,7 +117,7 @@ def test_today_with_the_job_on_saves_nothing_and_says_when_the_job_will(nba):
     assert out.exit_code == 0, out.output
     assert nba.locked() == {}
     assert "Not saved yet: the automatic update saves tonight's forecasts from 4:30 PM CST." in out.output
-    assert "Prediction log: 0 margin forecasts locked for 2024-02-15." in out.output
+    assert "Locked for Feb 15: elo 0/5 · margin 0/5" in out.output.splitlines()
     assert "Win prob" in out.output   # the forecasts are shown as always
 
 
@@ -187,7 +189,9 @@ def test_update_with_the_job_on_saves_with_save_now_or_inside_the_window(when, a
     out = nba(*args)
     assert out.exit_code == 0, out.output
     assert nba.locked() == {"elo": 5, "margin": 5}
-    assert "Prediction log: 5 elo, 5 margin new forecast(s) saved." in out.output
+    lines = out.output.splitlines()
+    i = lines.index("Prediction log: 5 elo, 5 margin new forecast(s) saved.")
+    assert lines[i + 1] == "Locked for Feb 15: elo 5/5 · margin 5/5"
 
 
 def test_update_with_the_job_off_saves_as_before(nba):
@@ -230,6 +234,43 @@ def test_status_still_works_when_the_job_state_cannot_be_read(nba, monkeypatch):
     assert out.exit_code == 0 and "Automatic update: unknown (launchctl is missing)" in out.output
 
 
+def downloads(db, *rows):
+    """fetch_log's rows, one per (when, read from the saved copies rather than downloaded)."""
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("DELETE FROM fetch_log")
+        conn.executemany("INSERT INTO fetch_log VALUES (?, 2023, 'Regular Season', ?, 100, ?)",
+                         [(f"kind {k}", when, int(cached)) for k, (when, cached) in enumerate(rows)])
+
+
+def last_update(nba):
+    out = nba("status")
+    assert out.exit_code == 0, out.output
+    return next(line for line in out.output.splitlines() if line.startswith("Last update: "))
+
+
+def test_status_says_when_the_data_was_last_downloaded_in_this_macs_time(nba):
+    assert last_update(nba) == "Last update: never"
+    downloads(nba.cfg.database, ("2024-02-14T19:29:41+00:00", False), ("2024-02-13T10:00:00+00:00", False),
+              ("2024-02-15T11:00:00+00:00", True))   # read from the saved copies: not a download
+    assert last_update(nba) == "Last update: Feb 14, 1:29 PM CST"
+    downloads(nba.cfg.database, ("2023-12-31T23:30:00+00:00", False))   # last year's: it's Feb 15, 2024
+    assert last_update(nba) == "Last update: Dec 31, 2023, 5:30 PM CST"
+    downloads(nba.cfg.database, ("2024-02-15T11:00:00+00:00", True))
+    with closing(sqlite3.connect(nba.cfg.database)) as conn, conn:
+        conn.execute("INSERT INTO meta VALUES ('last_update_date', '2024-02-14')")
+    assert last_update(nba) == "Last update: 2024-02-14"   # no download on record: the last update's day
+
+
+def test_status_fits_an_80_column_window(nba, monkeypatch):
+    monkeypatch.setattr(cli, "console", Console(width=80))
+    lines = nba("status").output.splitlines()
+    top, bottom = (next(k for k, line in enumerate(lines) if line.startswith(edge)) for edge in "┏└")
+    assert [c.strip() for c in lines[top + 1].strip().strip("┃").split("┃")] == [
+        "Season", "Regular", "Play-in", "Playoffs", "Cup", "Neutral", "Left", "Player rows"]
+    assert lines[top + 2].startswith("┡")   # each header on one line
+    assert all(cell_len(line) <= 80 for line in lines[:bottom + 1]) and "…" not in "\n".join(lines[:bottom + 1])
+
+
 def test_auto_status_off_and_on(nba):
     off = nba("auto", "status")
     assert off.exit_code == 0, off.output
@@ -260,6 +301,20 @@ def test_status_and_auto_status_say_how_to_put_nba_on_the_path(found, nba, monke
             assert out.output.splitlines()[-1] == TIP and out.output.count("ln -s") == 1
         else:
             assert "ln -s" not in out.output and "PATH" not in out.output
+
+
+@pytest.mark.parametrize("job, tip", [(launchd.JobState(False), True), (launchd.JobState(True, True), True),
+                                      (launchd.JobState(True, False), False)])
+def test_the_path_tip_is_left_out_in_a_copy_the_installed_job_does_not_run(job, tip, nba, monkeypatch):
+    # In a second checkout, linking its nba would point the printed commands away from the job's copy.
+    monkeypatch.setattr(shutil, "which", lambda name, mode=None, path=None: None)
+    monkeypatch.setattr(launchd, "plist_state", lambda root: job)
+    monkeypatch.setattr(launchd, "job_state", lambda root, uid=None: replace(job, loaded=True, disabled=False))
+    monkeypatch.setattr(autorun, "git_check", lambda root: "")
+    for args in (["status"], ["auto", "status"]):
+        out = nba(*args)
+        assert out.exit_code == 0, out.output
+        assert (TIP in out.output.splitlines()) is tip and (out.output.count("ln -s") == 1) is tip
 
 
 def test_the_path_tip_leaves_out_the_folder_uv_run_adds(nba, monkeypatch, tmp_path):
@@ -299,17 +354,38 @@ def test_auto_run_rejects_a_bad_at(args, nba):
     assert nba(*args).exit_code == 2
 
 
+@pytest.mark.parametrize("at, zoned", [("2024-02-15T22:30:00", False), ("2024-02-15 22:30", False),
+                                       ("2024-02-15T22:30:00Z", True), ("2024-02-15T16:30:00-06:00", True),
+                                       ("2024-02-15T22:30:00+00:00", True)])
+def test_auto_run_dry_run_says_when_at_gave_no_zone(at, zoned, nba, monkeypatch):
+    monkeypatch.setattr(autorun, "git_check", lambda root: "")
+    out = nba("auto", "run", "--dry-run", "--at", at)
+    assert out.exit_code == 0, out.output
+    note = "" if zoned else " (no zone given: read as UTC)"
+    assert out.output.splitlines()[0] == (f"Dry run at 5:30 PM ET on Thu Feb 15 (4:30 PM CST){note}. "
+                                          "Nothing is downloaded, written or started.")
+    assert "Decision: lock. 5 open; first tip 6:30 PM ET; lock run 1 of 4." in out.output
+
+
+def test_the_no_zone_note_ends_a_first_line_with_no_sentence_break(nba, monkeypatch):
+    monkeypatch.setattr(autorun, "explain", lambda cfg, moment: [f"Dry run at {moment:%H:%M %Z}", "Decision: wait."])
+    out = nba("auto", "run", "--dry-run", "--at", "2024-02-15T22:30")
+    assert out.output.splitlines() == ["Dry run at 22:30 UTC (no zone given: read as UTC)", "Decision: wait."]
+
+
 def test_auto_run_without_dry_run_is_one_check_as_launchd_runs_it(nba, monkeypatch):
     calls = []
     monkeypatch.setattr(autorun_entry, "main", lambda argv: calls.append(argv) or 0)
     assert nba("auto", "run").exit_code == 0 and calls == [["run"]]
 
 
-def test_auto_install_dry_run_prints_the_plist(nba):
+def test_auto_install_dry_run_prints_the_plist(nba, monkeypatch):
+    monkeypatch.setattr(autorun, "git_check", lambda root: "")
     out = nba("auto", "install", "--dry-run")
     assert out.exit_code == 0, out.output
     assert "<key>ProgramArguments</key>" in out.output and "nbaforecast.autorun_entry" in out.output
     assert str(Path.home()) not in out.output and not launchd.plist_path().exists()
+    assert "A real install would stop first" not in out.output
 
 
 def test_auto_install_records_it_notifies_and_shows_the_status(nba, monkeypatch):
@@ -317,6 +393,7 @@ def test_auto_install_records_it_notifies_and_shows_the_status(nba, monkeypatch)
     monkeypatch.setattr(launchd, "install", lambda root, database, lock, dry_run=False, say=print:
                         seen.append((root, database, dry_run)) or 0)
     monkeypatch.setattr(autorun, "git_commit", lambda root: "abc123")
+    monkeypatch.setattr(autorun, "git_check", lambda root: "")
     monkeypatch.setattr(autorun_entry, "notify", lambda title, text: sent.append(text) or True)
     out = nba("auto", "install")
     assert out.exit_code == 0, out.output
@@ -328,9 +405,62 @@ def test_auto_install_records_it_notifies_and_shows_the_status(nba, monkeypatch)
 
 
 def test_auto_install_failure_stops_there(nba, monkeypatch):
+    monkeypatch.setattr(autorun, "git_check", lambda root: "")
     monkeypatch.setattr(launchd, "install", lambda *a, **k: 1)
     out = nba("auto", "install")
     assert out.exit_code == 1 and not autorun.paths(nba.cfg).runs.exists()
+
+
+# The job's git guard skips every run unless the copy it runs is on main with its code committed,
+# so an install from a copy that isn't stops, unless --force is given.
+GUARD_FIXES = [
+    ("uncommitted changes in src, uv.lock", "Commit those changes (or undo them), then run nba auto install again."),
+    ("the project is on branch after-monday, not main",
+     "Run nba auto install in the copy of the project that is on main (git worktree list shows each copy and its "
+     "branch), or switch this folder to main."),
+    ("the project isn't on a branch (a detached HEAD)",
+     "Run nba auto install in the copy of the project that is on main (git worktree list shows each copy and its "
+     "branch), or switch this folder to main."),
+    ("the developer tools (git) aren't installed",
+     "Install them (xcode-select --install), then run nba auto install again."),
+    ("git couldn't read the project", "Fix that, then run nba auto install again."),
+]
+
+
+@pytest.mark.parametrize("problem, fix", GUARD_FIXES)
+def test_auto_install_stops_when_the_git_guard_would_skip_every_run(problem, fix, nba, monkeypatch):
+    monkeypatch.setattr(autorun, "git_check", lambda root: problem)
+    monkeypatch.setattr(launchd, "install", lambda *a, **k: pytest.fail("launchd.install was called"))
+    out = nba("auto", "install")
+    assert out.exit_code == 1, out.output
+    assert out.output.splitlines() == [
+        f"Can't install: {problem}.",
+        "The job checks this before every run and skips the run when it fails, so it would save nothing.",
+        f"{fix} To install anyway, add --force."]
+    assert not autorun.paths(nba.cfg).runs.exists()
+
+
+def test_auto_install_with_force_installs_anyway_without_asking_git(nba, monkeypatch):
+    seen = []
+    monkeypatch.setattr(autorun, "git_check", lambda root: pytest.fail("--force doesn't run the git guard"))
+    monkeypatch.setattr(launchd, "install", lambda root, database, lock, dry_run=False, say=print:
+                        seen.append(dry_run) or 0)
+    monkeypatch.setattr(autorun, "git_commit", lambda root: "abc123")
+    monkeypatch.setattr(autorun_entry, "notify", lambda title, text: True)
+    out = nba("auto", "install", "--force")
+    assert out.exit_code == 0, out.output
+    assert seen == [False] and "The automatic update is on" in out.output and "Can't install" not in out.output
+    assert [r["event"] for r in autorun_entry.read_records(autorun.paths(nba.cfg).runs)] == ["installed"]
+
+
+def test_auto_install_dry_run_says_a_real_install_would_stop_for_the_git_guard(nba, monkeypatch):
+    monkeypatch.setattr(autorun, "git_check", lambda root: "the project is on branch after-monday, not main")
+    out = nba("auto", "install", "--dry-run")
+    assert out.exit_code == 0, out.output
+    assert "<key>ProgramArguments</key>" in out.output and not launchd.plist_path().exists()
+    assert out.output.splitlines()[-1] == ("A real install would stop first: the project is on branch after-monday, "
+                                           "not main, and the job would skip every run (--force installs anyway).")
+    assert "A real install would stop first" not in nba("auto", "install", "--dry-run", "--force").output
 
 
 def test_auto_remove_records_it(nba, monkeypatch):

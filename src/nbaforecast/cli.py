@@ -1,30 +1,39 @@
-"""The `nba` command.
+"""The `nba` command. Start here: nba today, nba dashboard, nba log.
 
+Every day
+    nba today             today's forecasts, with the reasons (saved to the prediction log before tip-off)
+    nba log               how the saved forecasts have done, and the main model vs the challenger
+    nba dashboard         open the dashboard in a browser tab
     nba update            download new games and the injury report, run the checks, save today's forecasts
     nba update --rebuild  reprocess every season from saved responses
-    nba status            what's stored, season by season
-    nba check             run the data checks on their own
-    nba games LAL         a team's most recent games (to compare with nba.com)
-    nba today             today's forecasts (saved to the prediction log before tip-off)
-    nba backtest          score the model on past seasons, with the no-peeking checks
-    nba tune              search Elo settings on the tuning seasons
-    nba log               how the saved forecasts have done
-    nba dashboard         open the dashboard in a browser tab
-
+    nba status            what's stored, season by season, and when it was last downloaded
     nba auto install      turn on the automatic update (macOS): saves each day's forecasts before tip-off
     nba auto status       what it has done today and will do next
     nba auto remove       turn it off (its record and logs in data/auto are kept)
     nba auto run          one check, as launchd runs it every 15 minutes (--dry-run [--at TIME] to see the decision)
     nba auto notify-test  send a test notification
 
-Three models are logged side by side: elo, margin and margin2. main_model in config.yaml
-leads; the other of margin and margin2 is the challenger (margin2 until a switch).
+Check the data
+    nba check             run the data checks on their own
+    nba games LAL         a team's most recent games (to compare with nba.com)
+    nba injuries          fetch the newest injury report (--backfill: every past one since 2019-20)
+    nba odds FILE         import Vegas lines from a CSV, as a backtest benchmark
+
+Research
+    nba backtest          score the model on past seasons, with the no-peeking checks
+    nba inputs            add the margin model's inputs one at a time and show what each adds
+    nba tune              search Elo settings on the tuning seasons
+    nba playoffs          each team's odds to make the playoffs and win the title (--backtest: score them)
+    nba cup               the NBA Cup: group standings, the knockout field and each team's odds
+
+`nba --help` shows the same three groups, in this order (HELP_ORDER). Three models are logged side by side:
+elo, margin and margin2. main_model in config.yaml leads; the other of margin and margin2 is
+the challenger (margin2 until a switch).
 
 While the automatic update is on, `nba today` never saves forecasts (it says when the job
 will), and `nba update` saves them only inside the job's window for the day, the hour
 before the first game (or at once with --save-now). While it's off, both save as before.
 """
-
 import re
 from collections import Counter
 from datetime import date, datetime, timezone
@@ -32,20 +41,25 @@ from datetime import date, datetime, timezone
 import numpy as np
 
 import typer
+from rich.cells import cell_len
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 from nbaforecast.config import MODEL_CHOICES, MODEL_NAMES, load_config
 from nbaforecast.data import store
 from nbaforecast.data.fetch import Fetcher, FetchError
 from nbaforecast.data.update import run_update
 from nbaforecast.data.validate import CHECK_NAMES, run_checks
-from nbaforecast.seasons import season_label
+from nbaforecast.seasons import current_season, season_label
 
-app = typer.Typer(help="NBA forecasting model: data, predictions and simulations.", no_args_is_help=True)
+app = typer.Typer(help="NBA forecasting model: data, predictions and simulations.",
+                  epilog="Start here: nba today, nba dashboard, nba log.", no_args_is_help=True)
 console = Console()
 MODELS = MODEL_NAMES
+# `nba --help` lists the commands in three groups, in HELP_ORDER (sorted at the end of this file).
+EVERY_DAY, CHECK_DATA, RESEARCH = "Every day", "Check the data", "Research"
 
 
 def _connect():
@@ -71,6 +85,12 @@ def _warn_skipped(models) -> None:
 def _cost(points: float) -> str:
     """What a missing player costs his team, in points: '−1.2' (or '+0.3' if he helps by sitting)."""
     return f"−{points:.1f}" if points >= 0 else f"+{-points:.1f}"
+
+
+def _signed(points: float) -> str:
+    """A reason's points with their sign, the minus written as the Spread column writes it:
+    '+7.5' or '−1.3'."""
+    return f"{points:+.1f}".replace("-", "−")
 
 
 def _print_checks(conn) -> int:
@@ -110,16 +130,22 @@ def _path_hint() -> str | None:
     """`nba status` and `nba auto status`'s tip when a plain `nba` isn't on PATH: the `nba ...`
     commands this project prints (there and in the automatic update's notices) then work only as
     `uv run nba ...`. The running environment's own bin folder is left out of the search, because
-    `uv run` puts it on PATH and a plain shell doesn't. None when `nba` is found."""
+    `uv run` puts it on PATH and a plain shell doesn't. None when `nba` is found, and in a copy
+    of the project the installed job doesn't run (a second checkout): linking that copy's `nba`
+    would point the commands away from the job's database."""
     import os
     import shutil
     import sys
 
+    from nbaforecast import launchd
     from nbaforecast.config import PROJECT_ROOT
 
     own = os.path.realpath(os.path.join(sys.prefix, "bin"))
     folders = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and os.path.realpath(p) != own]
     if shutil.which("nba", path=os.pathsep.join(folders)) is not None:
+        return None
+    job = launchd.plist_state(PROJECT_ROOT)
+    if job.installed and not job.points_here:   # the job runs another copy: this one's nba isn't the one to link
         return None
     link = PROJECT_ROOT / ".venv" / "bin" / "nba"
     return (f"Tip: nba isn't on your PATH, so the nba commands shown here need uv run in front. "
@@ -139,12 +165,15 @@ def _autorun_line(cfg, for_today: bool) -> str | None:
         return None if for_today else f"Automatic update: unknown ({error})"
 
 
-@app.command()
-def update(rebuild: bool = typer.Option(False, help="Reprocess every season from saved responses."),
+@app.command(rich_help_panel=EVERY_DAY)
+def update(rebuild: bool = typer.Option(False, "--rebuild", help="Reprocess every season from saved responses."),
            save_now: bool = typer.Option(False, "--save-now", help="While the automatic update is on: save "
                                          "today's forecasts now, before its window opens.")):
-    """Download new games, run the data checks, fetch the newest injury report and save today's
-    forecasts (while the automatic update is on: only inside its window, or with --save-now)."""
+    """Download new games and save today's forecasts.
+
+    It also runs the data checks and fetches the newest injury report. If the checks find an error, nothing is saved.
+
+    While the automatic update is on, forecasts are saved only inside its window (or now, with --save-now)."""
     from nbaforecast import autorun
 
     cfg = load_config()
@@ -197,6 +226,9 @@ def _update(cfg, rebuild: bool, save_now: bool) -> tuple[int, bool]:
         if sum(saved.values()):
             console.print("Prediction log: " + ", ".join(f"{n} {m}" for m, n in saved.items()) +
                           " new forecast(s) saved.")
+            line = _locked(conn, forecast.eastern_today().isoformat(), _model_names(models))
+            if line:   # each model's count for the day, as `nba today` prints it
+                _say(line)
         else:   # say why, as `nba today` does: stale data (in yellow), no games today, or all locked already
             fresh, _ = forecast.data_is_fresh(conn, forecast.eastern_today())
             line = f"Not saved to the prediction log: {escape(forecast.why_nothing_saved(conn, models=models))}."
@@ -205,20 +237,108 @@ def _update(cfg, rebuild: bool, save_now: bool) -> tuple[int, bool]:
     return errors, False
 
 
-@app.command()
-def check(all: bool = typer.Option(False, "--all", help="List every issue, not just the first 15.")):
-    """Run the data checks."""
+@app.command(rich_help_panel=CHECK_DATA)
+def check(all: bool = typer.Option(False, "--all", help="List every issue, older seasons' too.")):
+    """Run the data checks: this season's issues first, then one line for each older season."""
     conn = _connect()
-    if all:
-        for issue in run_checks(conn):
-            console.print(f"{issue.severity:7} {issue.check}: {issue.detail}")
-    errors = _print_checks(conn)
-    raise typer.Exit(1 if errors else 0)
+    issues = run_checks(conn)
+    _print_check_report(issues, current_season(), every=all)
+    raise typer.Exit(1 if any(i.severity == "error" for i in issues) else 0)
 
 
-@app.command()
+SHOWN_ISSUES = 15   # `nba check` lists this many of this season's issues (--all: every one)
+
+
+def _print_check_report(issues: list, current: int, every: bool = False) -> None:
+    """`nba check`'s report: the checks' table, this season's issues one per line (the first
+    SHOWN_ISSUES), then one line for each older season, newest first, with its counts by check.
+    every=True lists each issue once: every season's, under its season's line. An issue whose
+    text names no season is listed with this season's, so none is ever folded away.
+    (`nba update` and the automatic update's log keep _print_checks.)"""
+    console.print(_checks_table(issues))
+    if not issues:
+        return
+    now, older = [], {}
+    for issue in issues:
+        season = _issue_season(issue.detail, current)
+        if season is None or season >= current:
+            now.append(issue)
+        else:
+            older.setdefault(season, []).append(issue)
+    console.print(f"This season ({season_label(current)}): {_tally(now)}")
+    listed = now if every else now[:SHOWN_ISSUES]
+    for issue in listed:
+        console.print(_issue_line(issue))
+    if len(listed) < len(now):
+        console.print(f"  ...and {len(now) - len(listed)} more (run `nba check --all`)")
+    for season in sorted(older, reverse=True):
+        console.print(f"{season_label(season)}: {_by_check(older[season])}")
+        for issue in older[season] if every else []:
+            console.print(_issue_line(issue))
+    if older and not every:
+        console.print("Older seasons show one line each: `nba check --all` lists their issues.")
+
+
+def _checks_table(issues: list) -> Table:
+    """The data checks' table: each check, and 'pass' or how many errors or warnings it found."""
+    table = Table(title="Data checks")
+    table.add_column("Check")
+    table.add_column("Result", justify="right")
+    for name in CHECK_NAMES:
+        found = [i for i in issues if i.check == name]
+        table.add_row(name, _counted(len(found), found[0].severity) if found else "[green]pass[/]")
+    return table
+
+
+def _issue_season(detail: str, current: int) -> int | None:
+    """The season a data check's issue is about, read from its text: a game id ('game 0022600231':
+    digits 4-5 are the season, 2026-27), a season it starts with ('2005-06: ...', '2012: ...') or
+    a date ('... from 2026-10-24'). None when the text names none."""
+    game = re.search(r"\bgame (\d{10})\b", detail)
+    if game:
+        year = 2000 + int(game[1][3:5])
+        return year if year <= current + 1 else year - 100
+    season = re.match(r"(\d{4})(?:-\d{2})?:", detail)
+    if season:
+        return int(season[1])
+    day = re.search(r"\b\d{4}-\d{2}-\d{2}\b", detail)
+    if day:
+        try:
+            return current_season(date.fromisoformat(day[0]))
+        except ValueError:
+            return None
+    return None
+
+
+def _counted(n: int, severity: str, check: str = "") -> str:
+    """'1 warning' in yellow, '3 errors' in red; with a check's name, '105 player_minutes warnings'."""
+    color = "red" if severity == "error" else "yellow"
+    return f"[{color}]{n} {check + ' ' if check else ''}{severity}{'' if n == 1 else 's'}[/]"
+
+
+def _tally(issues: list) -> str:
+    """'2 errors, 1 warning', or 'no issues'."""
+    parts = [_counted(n, severity) for severity in ("error", "warning")
+             if (n := sum(i.severity == severity for i in issues))]
+    return ", ".join(parts) or "no issues"
+
+
+def _by_check(issues: list) -> str:
+    """One season's issues counted by check, in the table's order: '105 player_minutes warnings'."""
+    order = {name: k for k, name in enumerate(CHECK_NAMES)}
+    counts = Counter((i.check, i.severity) for i in issues)
+    return ", ".join(_counted(n, severity, check)
+                     for (check, severity), n in sorted(counts.items(), key=lambda c: order.get(c[0][0], len(order))))
+
+
+def _issue_line(issue) -> str:
+    """One issue, as `nba update` lists them: '  player_minutes: game 0022600231 DEN: ...'."""
+    return f"  [{'red' if issue.severity == 'error' else 'yellow'}]{issue.check}[/]: {escape(issue.detail)}"
+
+
+@app.command(rich_help_panel=EVERY_DAY)
 def status():
-    """What's stored, season by season."""
+    """What's stored, season by season (Left: games not played yet), and when it was last downloaded."""
     conn = _connect()
     rows = conn.execute("""
         SELECT g.season,
@@ -230,20 +350,35 @@ def status():
                SUM(g.status = 'scheduled'),
                (SELECT COUNT(*) FROM player_box p JOIN games g2 ON g2.game_id = p.game_id WHERE g2.season = g.season)
         FROM games g GROUP BY g.season ORDER BY g.season""").fetchall()
-    table = Table(title="Stored data")
-    for col in ["Season", "Regular", "Play-in", "Playoffs", "Cup", "Neutral", "Scheduled", "Player rows"]:
+    table = Table(title="Stored data")   # each header short enough for an 80-column window
+    for col in ["Season", "Regular", "Play-in", "Playoffs", "Cup", "Neutral", "Left", "Player rows"]:
         table.add_column(col, justify="right")
     for season, *counts in rows:
         table.add_row(season_label(season), *[f"{c:,}" for c in counts])
     console.print(table)
-    console.print(f"Last update: {store.get_meta(conn, 'last_update_date') or 'never'}")
+    console.print(f"Last update: {_last_update(conn)}")
     _say(_autorun_line(load_config(), for_today=False))
     hint = _path_hint()
     if hint:
         _say(hint)
 
 
-@app.command()
+def _last_update(conn) -> str:
+    """When the data was last downloaded, in this Mac's time: 'Dec 13, 1:29 PM CST' (with the
+    year when it isn't this year's). It's the newest real download in fetch_log: a response read
+    from the saved copies doesn't count. Without one, the date of the last `nba update`, or 'never'."""
+    from nbaforecast import autorun, forecast
+
+    newest = autorun.parse_download_time(conn.execute(
+        "SELECT MAX(fetched_at_utc) FROM fetch_log WHERE from_cache = 0").fetchone()[0])
+    if newest is None:
+        return store.get_meta(conn, "last_update_date") or "never"
+    here = newest.astimezone(autorun.LOCAL_ZONE)
+    year = "" if here.year == forecast.utc_now().astimezone(autorun.LOCAL_ZONE).year else f", {here.year}"
+    return f"{here:%b %-d}{year}, {autorun.local(newest)}"
+
+
+@app.command(rich_help_panel=CHECK_DATA)
 def games(team: str = typer.Argument(..., help="Team abbreviation, e.g. LAL"),
           last: int = typer.Option(10, help="How many games to show."),
           season: int = typer.Option(None, help="Season start year, e.g. 2024 for 2024-25.")):
@@ -303,7 +438,7 @@ def _num(x, digits=3) -> str:
     return "—" if x != x else f"{x:.{digits}f}"
 
 
-@app.command()
+@app.command(rich_help_panel=RESEARCH)
 def backtest(
     model: str = typer.Option("margin", help=f"{MODEL_CHOICES} (margin2: seasons up to 2023 only; takes a few "
                               "minutes)."),
@@ -474,7 +609,7 @@ def _margin2_no_peeking(tables, cfg, cutoffs: list[str]) -> bool:
     return passed
 
 
-@app.command()
+@app.command(rich_help_panel=RESEARCH)
 def inputs():
     """Add the margin model's inputs one at a time and show what each contributed."""
     from nbaforecast.eval.backtest import backtest_margin, log_experiment
@@ -519,7 +654,7 @@ def inputs():
                   "report is how much a hindsight-only backtest would flatter the model.")
 
 
-@app.command()
+@app.command(rich_help_panel=RESEARCH)
 def tune():
     """Try many Elo settings on the tuning seasons (2005-2018) and rank them."""
     from nbaforecast.eval.backtest import backtest_elo, best_points_per_elo, log_experiment, tune_elo
@@ -550,11 +685,14 @@ def tune():
     console.print(f"Full grid: {out.relative_to(cfg.reports_dir.parent)}. Copy the settings you pick into config.yaml.")
 
 
-@app.command()
+@app.command(rich_help_panel=EVERY_DAY)
 def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: today, US Eastern)."),
           model: str = typer.Option(None, help=f"{MODEL_CHOICES} (default: main_model in config.yaml).")):
-    """Today's forecasts. Games that haven't tipped off are saved to the prediction log (every model's),
-    unless the automatic update is on: then it saves them, and this says when."""
+    """Today's forecasts, with the reasons for each pick.
+
+    Games that haven't tipped off are saved to the prediction log (every model's).
+
+    While the automatic update is on, it saves them instead, and this says when."""
     from nbaforecast import autorun, forecast
 
     _check_model(model)
@@ -602,11 +740,10 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
         (target, fc.model))}
     changed = []   # games whose saved forecast reads differently from the table
     when = datetime.fromisoformat(target).strftime("%A, %b %-d")
-    table = Table(title=f"{when} · {len(games_today)} games · {fc.model} model · results through {fc.last_result_date}")
+    title = f"{when} · {len(games_today)} games · {fc.model} model · results through {fc.last_result_date}"
     cols = ["Tip (ET)", "Matchup", "Win prob", "Elo"] + ([rival] if other is not None else []) \
         + ["Spread", "Proj.", "Why", "Result"]
-    for col in cols:
-        table.add_column(col, justify="left" if col in ("Matchup", "Why") else "right", no_wrap=col != "Why")
+    rows = []   # each game's cells by column, and the game itself for the lines under a narrow table
     for g in games_today.itertuples():
         home_fav = g.home_prob >= 0.5
         pick, prob = (abbr(g.home_team_id), g.home_prob) if home_fav else (abbr(g.away_team_id), 1 - g.home_prob)
@@ -616,7 +753,7 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
         tip = "—" if not isinstance(g.tip_utc, str) else _eastern_clock(g.tip_utc)
         sep = " vs " if g.neutral_site else " @ "
         tag = " · Cup" if isinstance(g.cup_stage, str) else ""
-        why = ", ".join(f"{v:+.1f} {k}" for k, v in forecast.reasons_for(fc, g)[:3])
+        why = ", ".join(f"{_signed(v)} {k}" for k, v in forecast.reasons_for(fc, g)[:3])
         score = forecast.projected_score(g.proj_home, g.proj_away)
         proj = "—" if score is None else f"{score[1]}–{score[0]}"
         home, away = abbr(g.home_team_id), abbr(g.away_team_id)
@@ -629,9 +766,13 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
         result = ""
         if g.status == "final":
             result = f"{int(g.away_pts)}–{int(g.home_pts)} " + _grade(pick_saved, g.home_pts > g.away_pts)
-        table.add_row(tip, f"{away}{sep}{home}{tag}", f"{pick} {prob:.0%}", *cells,
-                      f"{pick} −{abs(g.home_margin):.1f}", proj, why, result)
+        rows.append(dict(zip(cols, [tip, f"{away}{sep}{home}{tag}", f"{pick} {prob:.0%}", *cells,
+                                    f"{pick} −{abs(g.home_margin):.1f}", proj, why, result]),
+                         game=f"{away}{sep}{home}", tag=tag))
+    table, under = _today_layout(title, cols, rows, console.width)
     console.print(table)
+    for line in under:
+        console.print(line, highlight=False)
     columns = "The Elo column is Elo's chance for the same pick" + (
         f", the {rival} column {rival}'s (the challenger, compared with the main model in the live log)"
         if other is not None else "") + "."
@@ -665,36 +806,123 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
             if not getattr(g, "has_report", 1) and g.status != "final" and upcoming:
                 console.print(f"  [dim]{abbr(g.away_team_id)} @ {abbr(g.home_team_id)}: no injury report 30+ min before "
                               f"tip yet (run `nba injuries`)[/]")
-    _print_saved(conn, saved, stale if not fresh else None, fc.model, target, held=held)
+    _print_saved(conn, saved, stale if not fresh else None, target, held=held, names=_model_names(models))
     _warn_skipped(models)
     _print_today_line(cfg)
 
 
-def _print_saved(conn, saved: dict[str, int], stale: str | None, model: str | None = None,
-                 target: str | None = None, held: str | None = None) -> None:
+WIDE_TABLE = 120   # from this many columns on, `nba today`'s table keeps the reasons (Why) in it
+
+
+def _today_layout(title: str, columns: list[str], rows: list[dict], width: int) -> tuple[Table, list[str]]:
+    """`nba today`'s table for a window `width` columns wide, and the lines to print under it.
+
+    From WIDE_TABLE columns on, every column is in the table, as always. A narrower window
+    (a Terminal window opens 80 wide) gets each game's reasons on a line of its own under the
+    table, and a Result column only once a game is final. While the table is still too wide,
+    the Cup tags, then the projected scores, move to those lines too; a Result wraps, and
+    moves there as well when it can't wrap between words. Spread and Elo keep their full
+    width; only in a window too narrow even for that do all the columns give way evenly, so
+    none is pushed off the right edge."""
+    if width >= WIDE_TABLE:
+        return _today_table(title, columns, rows), []
+    shown = [c for c in columns if c != "Why" and (c != "Result" or any(r["Result"] for r in rows))]
+    cup_below = proj_below = result_below = False
+
+    def table(cells: list[dict], whole: bool = True) -> Table:
+        if cup_below:
+            cells = [dict(r, Matchup=r["game"]) for r in cells]
+        kept = [c for c in shown if not (c == "Proj." and proj_below or c == "Result" and result_below)]
+        return _today_table(title, kept, cells, width, whole)
+
+    # The narrowest the table gets with nothing cut: each Result wrapped down to its longest word.
+    shortest = [dict(r, Result=escape(max(_plain(r["Result"]).split(), key=cell_len, default=""))) for r in rows]
+    if _too_wide(table(rows), width) and any(r["tag"] for r in rows):
+        cup_below = True
+    if _too_wide(table(rows), width):
+        proj_below = True
+    if _too_wide(table(shortest), width):
+        result_below = True
+    whole = not _too_wide(table(shortest), width)
+    lines = ["Why, in points for each pick:"]   # in rich's markup, as the cells are
+    for r in rows:
+        game = r["game"] + (r["tag"] if cup_below else "")
+        projected = f" (projected {r['Proj.']})" if proj_below and r["Proj."] != "—" else ""
+        final = f" · final {r['Result']}" if result_below and r["Result"] else ""
+        lines.append(escape(f"  {game}: {r['Why'] or '—'}{projected}") + final)
+    return table(rows, whole), lines
+
+
+def _plain(markup: str) -> str:
+    """A cell's text without its markup: '117–110 [dim](not locked)[/]' is '117–110 (not locked)'."""
+    return Text.from_markup(markup).plain
+
+
+def _too_wide(table: Table, width: int) -> bool:
+    """Whether `table` needs more than `width` columns to print with nothing wrapped or cut."""
+    return console.measure(table, options=console.options.update_width(10_000)).maximum > width
+
+
+def _today_table(title: str, columns: list[str], rows: list[dict], width: int | None = None,
+                 whole: bool = True) -> Table:
+    """The table itself, where only Why may wrap. `width` is given for a window narrower than
+    WIDE_TABLE: there Result may wrap too, the table is at least as wide as its title (which
+    then fits on one line), and with `whole` Spread and Elo are kept as wide as their widest
+    cell, so another column gives way first."""
+    narrow = width is not None
+    table = Table(title=title, min_width=min(cell_len(title), width) if narrow else None)
+    for col in columns:
+        keep = narrow and whole and col in ("Spread", "Elo")
+        table.add_column(col, justify="left" if col in ("Matchup", "Why") else "right",
+                         no_wrap=col not in (("Why", "Result") if narrow else ("Why",)),
+                         min_width=max(cell_len(_plain(r[col])) for r in rows) if keep else None)
+    for r in rows:
+        table.add_row(*(r[col] for col in columns))
+    return table
+
+
+def _print_saved(conn, saved: dict[str, int], stale: str | None, target: str | None = None,
+                 held: str | None = None, names=()) -> None:
     """What `nba today` saved to the prediction log (run_and_lock), or why nothing was. `held`
     is given while the automatic update is on: then nothing was saved here, and `held` says when
-    the job will save ('' when there is nothing left to save today)."""
+    the job will save ('' when there is nothing left to save today). With `target` (the day
+    shown), a line with each model's count follows (_locked): those in `names`, the models that
+    ran or were skipped."""
     if held is not None:
         if held:
             _say(held)
-        if model is not None:
-            console.print(f"Prediction log: {_locked(conn, target, model)} {model} forecasts locked for {target}.")
-        return
-    if stale is not None:
+    elif stale is not None:
         console.print(f"[yellow]Not saved to the prediction log: {stale}.[/]")
         return
-    line = f"Prediction log: {sum(saved.values())} new forecast(s) saved (" + \
-        ", ".join(f"{n} {m}" for m, n in saved.items()) + ")"
-    if model is not None:
-        line += f"; {_locked(conn, target, model)} {model} forecasts locked for {target}"
-    console.print(line + ".")
+    else:
+        console.print(f"Prediction log: {sum(saved.values())} new forecast(s) saved (" +
+                      ", ".join(f"{n} {m}" for m, n in saved.items()) + ").")
+    line = _locked(conn, target, names) if target is not None else ""
+    if line:
+        _say(line)
 
 
-def _locked(conn, target: str, model: str) -> int:
-    """How many of `target`'s games have a saved forecast from `model`."""
-    return conn.execute("SELECT COUNT(*) FROM predictions WHERE game_date = ? AND model = ?",
-                        (target, model)).fetchone()[0]
+def _model_names(models) -> list[str]:
+    """The models that ran, then those skipped: the ones a 'Locked for ...' line counts."""
+    return [*models, *getattr(models, "skipped", {})]
+
+
+def _locked(conn, target: str, names) -> str:
+    """How many of `target`'s games each model has a saved forecast for: 'Locked for Dec 13:
+    elo 6/6 · margin 6/6 · margin2 4/6', so a model that saved fewer games shows. Games are
+    matched by id, as the automatic update counts them (a game moved to `target` after it was
+    saved counts). The year is added when it isn't this one's; '' when no game is on that day."""
+    from nbaforecast import autorun, forecast
+
+    day = date.fromisoformat(target)
+    games = conn.execute("SELECT COUNT(*) FROM games WHERE game_date = ?", (target,)).fetchone()[0]
+    if not games or not names:
+        return ""
+    counts = dict(conn.execute("SELECT p.model, COUNT(DISTINCT p.game_id) FROM predictions p JOIN games g "
+                               "ON g.game_id = p.game_id WHERE g.game_date = ? GROUP BY p.model", (target,)))
+    year = "" if day.year == forecast.eastern_today().year else f", {day.year}"
+    shown = " · ".join(f"{name} {counts.get(name, 0)}/{games}" for name in dict.fromkeys(names))
+    return f"Locked for {autorun.short_date(day)}{year}: {shown}"
 
 
 def _eastern_clock(stamp: str) -> str:
@@ -725,7 +953,7 @@ def _print_today_line(cfg) -> None:
         console.print(f"[yellow]{escape(line)}[/]")
 
 
-@app.command()
+@app.command(rich_help_panel=EVERY_DAY)
 def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
         model: str = typer.Option(None, help=f"{MODEL_CHOICES} (default: main_model in config.yaml).")):
     """How the forecasts saved before tip-off have done (and the main model vs the challenger)."""
@@ -762,14 +990,34 @@ def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
     has = lambda m: conn.execute("SELECT 1 FROM predictions WHERE model = ? LIMIT 1", (m,)).fetchone() is not None
     if model in (main, other) and main != other and has(main) and has(other):
         h2h = forecast.head_to_head(conn, main, other)
-        console.print(forecast.head_to_head_line(h2h) + forecast.head_to_head_extras(h2h))
         rule = h2h["rule"]
+        if rule["applies"]:   # how far along the switch rule is, as the dashboard says it
+            console.print(_shared_so_far(h2h["games"], rule))
+        console.print(forecast.head_to_head_line(h2h) + _left_out(h2h))
         about = (f" ({other} becomes main_model only by hand, decided on the first {rule['min_games']} shared graded "
                  f"games: a lower Brier on them)") if rule["applies"] else ""
         console.print(f"Switch rule{about}: {rule['verdict']}")
 
 
-@app.command()
+def _shared_so_far(games: int, rule: dict) -> str:
+    """`nba log`'s sentence above the head-to-head numbers, the dashboard's own: 'Shared games
+    so far: 10 of the 500 that decide the switch; too early to call.'"""
+    need = rule["min_games"]
+    if rule["decided"]:
+        return f"Shared games so far: {games}. The switch was decided on the first {need}: see the switch rule below."
+    return f"Shared games so far: {games} of the {need} that decide the switch; too early to call."
+
+
+def _left_out(h2h: dict) -> str:
+    """The shared games not in the head-to-head numbers, spelled out: '; 4 more pending; 1 saved
+    more than 15 minutes apart, so not compared; 2 no longer scheduled' ('' when there are none).
+    forecast.head_to_head_extras's list, with 'locked in different runs (left out)' said plainly."""
+    from nbaforecast import forecast
+    return forecast.head_to_head_extras(h2h).replace(
+        "locked in different runs (left out)", f"saved more than {forecast.SAME_RUN_MINUTES} minutes apart, so not compared")
+
+
+@app.command(rich_help_panel=RESEARCH)
 def playoffs(sims: int = typer.Option(None, help="Simulated seasons (default from config.yaml)."),
              conference: str = typer.Option(None, help="East or West (default: both)."),
              backtest: bool = typer.Option(False, "--backtest", help="Score the simulator on past seasons instead.")):
@@ -841,7 +1089,7 @@ def _playoff_backtest(conn, cfg) -> None:
     console.print("Saved: reports/simulator_backtest.csv, reports/playoff_weighting.csv")
 
 
-@app.command()
+@app.command(rich_help_panel=RESEARCH)
 def cup(sims: int = typer.Option(None, help="Simulated Cups (default from config.yaml)."),
         backtest: bool = typer.Option(False, "--backtest", help="Score the Cup simulator on past Cups instead.")):
     """NBA Cup: group standings, the knockout field, and each team's odds."""
@@ -910,8 +1158,9 @@ def _cup_backtest(conn, cfg) -> None:
     console.print("Saved: reports/cup_backtest.csv")
 
 
-@app.command()
-def injuries(backfill: bool = typer.Option(False, help="Fetch every past report since 2019-20 (about an hour the first time)."),
+@app.command(rich_help_panel=CHECK_DATA)
+def injuries(backfill: bool = typer.Option(False, "--backfill", help="Fetch every past report since 2019-20 (about an "
+                                           "hour the first time)."),
              since: str = typer.Option("2019-10-01", help="First date for --backfill."),
              until: str = typer.Option(None, help="Last date for --backfill (default: today).")):
     """Fetch the NBA's official injury report (today's newest, or all past ones)."""
@@ -941,7 +1190,7 @@ def injuries(backfill: bool = typer.Option(False, help="Fetch every past report 
                   f"{unmatched[2] or 0:,} without a matched team.")
 
 
-@app.command()
+@app.command(rich_help_panel=CHECK_DATA)
 def odds(path: str = typer.Argument(..., help="A CSV with date,home,away,home_spread[,home_moneyline,away_moneyline].")):
     """Import Vegas lines from a file you downloaded, as a backtest benchmark."""
     from pathlib import Path
@@ -964,7 +1213,7 @@ def odds(path: str = typer.Argument(..., help="A CSV with date,home,away,home_sp
         console.print(f"  ...and {len(stats['unmatched']) - 10} more")
 
 
-@app.command()
+@app.command(rich_help_panel=EVERY_DAY)
 def dashboard(port: int = typer.Option(8000, help="Local port."),
               no_browser: bool = typer.Option(False, "--no-browser", help="Don't open a browser tab.")):
     """Open the dashboard in a browser tab (runs on this Mac only)."""
@@ -982,20 +1231,30 @@ def dashboard(port: int = typer.Option(8000, help="Local port."),
 
 auto_app = typer.Typer(help="The automatic update (macOS): saves each day's forecasts before tip-off.",
                        no_args_is_help=True)
-app.add_typer(auto_app, name="auto")
+app.add_typer(auto_app, name="auto", rich_help_panel=EVERY_DAY)
 
 
 @auto_app.command("install")
 def auto_install(dry_run: bool = typer.Option(False, "--dry-run", help="Print the plist and the steps; "
-                                              "write and load nothing.")):
+                                              "write and load nothing."),
+                 force: bool = typer.Option(False, "--force", help="Install even though this folder isn't on main "
+                                            "with its code committed (the job would skip every run).")):
     """Turn on the automatic update: install and load its launchd job (checks every 15 minutes)."""
     from nbaforecast import autorun, autorun_entry, autorun_status, forecast, launchd
     from nbaforecast.config import PROJECT_ROOT
 
     cfg = load_config()
     p = autorun.paths(cfg)
+    problem = "" if force else autorun.git_check(PROJECT_ROOT)   # the job's own git guard, before every run
+    if problem and not dry_run:
+        for line in _not_installable(problem):
+            _say(line)
+        raise typer.Exit(1)
     lock = lambda: autorun.run_lock(p.lock, "nba auto install", wait=True, on_wait=_waiting)
     code = launchd.install(PROJECT_ROOT, cfg.database, lock, dry_run=dry_run, say=_say)
+    if dry_run and problem:
+        _say(f"A real install would stop first: {problem}, and the job would skip every run (--force installs "
+             "anyway).")
     if dry_run or code:
         raise typer.Exit(code)
     autorun_entry.append_record(p.runs, {"event": "installed", "at": autorun.stamp(forecast.utc_now()),
@@ -1010,6 +1269,24 @@ def auto_install(dry_run: bool = typer.Option(False, "--dry-run", help="Print th
          "(System Settings > Notifications > Script Editor); nba auto notify-test sends another.")
     for line in autorun_status.status_lines(cfg):
         _say(line)
+
+
+def _not_installable(problem: str) -> list[str]:
+    """Why `nba auto install` stops when the job's git guard (autorun.git_check) fails here, and
+    what to do. The job runs the guard before every run and skips the run when it fails, so a job
+    installed from this folder would save nothing."""
+    if problem.startswith("uncommitted"):
+        fix = "Commit those changes (or undo them), then run nba auto install again."
+    elif "branch" in problem or "detached" in problem:
+        fix = ("Run nba auto install in the copy of the project that is on main (git worktree list shows "
+               "each copy and its branch), or switch this folder to main.")
+    elif "developer tools" in problem:
+        fix = "Install them (xcode-select --install), then run nba auto install again."
+    else:
+        fix = "Fix that, then run nba auto install again."
+    return [f"Can't install: {problem}.",
+            "The job checks this before every run and skips the run when it fails, so it would save nothing.",
+            fix + " To install anyway, add --force."]
 
 
 @auto_app.command("status")
@@ -1041,8 +1318,8 @@ def auto_remove():
 @auto_app.command("run")
 def auto_run(dry_run: bool = typer.Option(False, "--dry-run", help="Print what a check would decide; download, "
                                           "write and start nothing."),
-             at: str = typer.Option(None, "--at", help="With --dry-run: decide for this moment, an ISO time in UTC "
-                                    "such as 2026-12-04T23:00:00Z.")):
+             at: str = typer.Option(None, "--at", help="With --dry-run: decide for this moment, an ISO time such "
+                                    "as 2026-12-04T23:00:00Z (one without a zone is read as UTC).")):
     """One check, as launchd runs it every 15 minutes. It follows the same rule, so it's safe to run by hand."""
     from nbaforecast import autorun, autorun_entry, forecast
 
@@ -1052,18 +1329,28 @@ def auto_run(dry_run: bool = typer.Option(False, "--dry-run", help="Print what a
     if not dry_run:
         raise typer.Exit(autorun_entry.main(["run"]))
     try:
-        moment = _utc_time(at) if at else forecast.utc_now()
+        moment, zoned = _utc_time(at) if at else (forecast.utc_now(), True)
     except ValueError:
         console.print(f"[red]--at must be an ISO time such as 2026-12-04T23:00:00Z, not {escape(at)}.[/]")
         raise typer.Exit(2)
-    for line in autorun.explain(load_config(), moment):
+    lines = autorun.explain(load_config(), moment)
+    if not zoned:   # say so next to the time it gave, before 'Nothing is downloaded...'
+        first, dot, rest = lines[0].partition(". ")
+        lines[0] = f"{first} {NO_ZONE}{dot}{rest}" if dot else f"{lines[0]} {NO_ZONE}"
+    for line in lines:
         _say(line)
 
 
-def _utc_time(text: str) -> datetime:
-    """An ISO time; one written without a zone is taken as UTC."""
+NO_ZONE = "(no zone given: read as UTC)"   # the dry run's note for an --at such as 2026-12-14 17:00
+
+
+def _utc_time(text: str) -> tuple[datetime, bool]:
+    """An ISO time in UTC, and whether the text gave its zone ('Z' or an offset such as -06:00).
+    One written without a zone is taken as UTC."""
     moment = datetime.fromisoformat(text)
-    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc), False
+    return moment.astimezone(timezone.utc), True
 
 
 @auto_app.command("notify-test")
@@ -1106,6 +1393,21 @@ def auto_attempt(day: str = typer.Option(..., "--day", help="The Eastern day to 
 @app.callback()
 def main():
     """NBA forecasting model."""
+
+
+# Within each group, `nba --help` lists the commands in this order (typer keeps the list's order,
+# and `auto`, a group of commands, comes after them). A command not named here goes last.
+HELP_ORDER = ("today", "log", "dashboard", "update", "status",   # Every day
+              "check", "games", "injuries", "odds",              # Check the data
+              "backtest", "inputs", "tune", "playoffs", "cup")   # Research
+
+
+def _help_rank(info) -> int:
+    name = info.name or info.callback.__name__
+    return HELP_ORDER.index(name) if name in HELP_ORDER else len(HELP_ORDER)
+
+
+app.registered_commands.sort(key=_help_rank)
 
 
 if __name__ == "__main__":
