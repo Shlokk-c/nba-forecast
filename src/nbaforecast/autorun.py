@@ -1175,7 +1175,7 @@ def notices_due(cfg: Config, day: date, now: datetime, end: dict, tries: list[Tr
         return [("stale", f"Nothing saved for {short_date(day)}: {detail}.")]
     lost_games = any((end.get("tipped") or {}).get(m) for m in required_models(cfg))
     saved_some = any((end.get("saved") or {}).values())
-    if outcome == SAVED or (lost_games and saved_some):
+    if outcome == SAVED:
         warning = saved_warning(cfg, day, end, tries, now)
         return [("missed" if lost_games else "warning", warning)] if warning else []
     not_saved = []
@@ -1187,8 +1187,23 @@ def notices_due(cfg: Config, day: date, now: datetime, end: dict, tries: list[Tr
             not_saved = [("not_saved", not_saved_text(day, failed, open_tips, retry, late))]
     if not lost_games:
         return not_saved
-    text = nothing_saved_text(cfg, day, now, end, tries, lost, open_tips if not not_saved else [])
+    still_open = open_tips if not not_saved else []   # a not_saved notice already says what to do next
+    text = saved_some and partly_saved_text(cfg, day, now, end, tries, still_open)
+    text = text or nothing_saved_text(cfg, day, now, end, tries, lost, still_open)
     return [("missed", text)] + not_saved
+
+
+def partly_saved_text(cfg: Config, day: date, now: datetime, end: dict, tries: list[Try],
+                      open_tips: list[datetime]) -> str:
+    """'Dec 3 isn't fully saved (a required model didn't save): elo missed 1 game(s) (finished
+    after they tipped).' For a run that saved some forecasts but didn't end as a save. Then, with
+    games still open, the next try (not_saved_text's endings)."""
+    lead = f"{short_date(day)} isn't fully saved ({REASONS.get(end['outcome'], end['outcome'])}): "
+    text = saved_warning(cfg, day, end, tries, now, lead=lead)
+    if text and open_tips:
+        retry = next_try_at(cfg.auto, day, now, tries, open_tips)
+        text += next_step(open_tips, retry, too_late(open_tips, retry))
+    return text
 
 
 def nothing_saved_text(cfg: Config, day: date, now: datetime, end: dict, tries: list[Try], lost: list[datetime],
@@ -1279,7 +1294,8 @@ def late_games(late: list[datetime]) -> str:
     return f"the {local(late[0])} game" if len(late) == 1 else f"{len(late)} games from {local(late[0])}"
 
 
-def saved_warning(cfg: Config, day: date, end: dict, tries: list[Try] = (), now: datetime | None = None) -> str:
+def saved_warning(cfg: Config, day: date, end: dict, tries: list[Try] = (), now: datetime | None = None,
+                  lead: str = "") -> str:
     """'Dec 3 saved, but margin2 missed 3 game(s) (reason) · without a current injury report
     (newest: Dec 3, 12:00 AM ET).' Every model that missed games is named, models that missed as
     many for the same reason together ('elo and margin missed 1 game(s) (finished after they
@@ -1303,7 +1319,7 @@ def saved_warning(cfg: Config, day: date, end: dict, tries: list[Try] = (), now:
     if not problems:
         return ""
     slept = sleep_text(end, tries, now) if any(tipped.values()) and now is not None else ""
-    return (f"{short_date(day)} saved, but " + " · ".join(problems) + "."
+    return ((lead or f"{short_date(day)} saved, but ") + " · ".join(problems) + "."
             + (f" {slept[0].upper()}{slept[1:]}." if slept else ""))
 
 

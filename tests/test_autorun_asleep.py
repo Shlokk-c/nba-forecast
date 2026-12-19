@@ -283,3 +283,28 @@ def test_an_error_in_the_checks_count_never_costs_the_end_record(evening, monkey
     assert end["outcome"] == "saved" and evening.sent == []
     assert "Couldn't count the games that tipped during the run (RuntimeError: boom)." in \
         autorun.paths(evening.cfg).day_log(D).read_text()
+
+
+def test_a_required_missing_run_that_lost_games_still_says_a_game_is_open_and_what_to_run(cfg):
+    # finish_try turned a save into required_missing (a game is still open and unsaved) and a game
+    # tipped during the same run: the notice must not say the day was saved, and the owner must
+    # still be told to run nba update before the open game tips.
+    tries = [tried("2026-12-04T01:20Z", "required_missing")]
+    end = ended("required_missing", saved={"elo": 1, "margin": 0}, gaps={"elo": 1, "margin": 2},
+                tipped={"elo": 1, "margin": 1})
+    notices = autorun.notices_due(cfg, D, at("2026-12-04T01:25Z"), end, tries, [at("2026-12-04T01:30Z")])
+    assert [kind for kind, _ in notices] == ["missed", "not_saved"]
+    missed, not_saved = (text for _, text in notices)
+    assert "saved, but" not in missed
+    assert missed.startswith("Dec 3 isn't fully saved (a required model didn't save): elo missed 1 game(s)")
+    assert not_saved.endswith("No more automatic tries in time today: run nba update before 7:30 PM CST.")
+
+
+def test_a_partly_saved_run_with_no_hand_run_due_names_the_next_try(cfg):
+    # The same run with time for another try: one 'missed' notice, ending with the next try.
+    tries = [tried("2026-12-03T23:30Z", "required_missing")]
+    end = ended("required_missing", saved={"elo": 1, "margin": 0}, gaps={"elo": 1, "margin": 2},
+                tipped={"elo": 1, "margin": 1})
+    ((kind, text),) = autorun.notices_due(cfg, D, at("2026-12-03T23:35Z"), end, tries, [at(LATE_TIP)])
+    assert kind == "missed" and "saved, but" not in text
+    assert text.endswith("Next try 8:00 PM CST. To be sure, run nba update before 9:00 PM CST.")
