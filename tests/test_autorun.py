@@ -53,8 +53,8 @@ def at(text: str) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
-def game(game_id, tip, models=(), status="scheduled"):
-    return Game(game_id, at(tip) if tip else None, status, frozenset(models))
+def game(game_id, tip, models=(), status="scheduled", backups=()):
+    return Game(game_id, at(tip) if tip else None, status, frozenset(models), frozenset(backups))
 
 
 def day_state(day, *games, required=("elo", "margin"), newest=None, tomorrow=0, nearby=20):
@@ -222,11 +222,16 @@ def test_after_midnight_the_next_slate_waits_for_its_evening():
 
 def test_a_late_wake_saves_the_games_still_to_tip():
     # The Mac slept through 6:30 PM ET. At 7:40 the first game is on: the other two are saved,
-    # at the last chance. Woken at 8:10 instead, only the 10:00 PM game is open: it waits for 9:00.
+    # at the last chance. Woken at 8:10 instead, only the 10:00 PM game is open: it waits for 9:00,
+    # once a backup holds it (the Mac slept through noon too, so the backup runs now, 50 minutes
+    # before that game's window).
     late = decide(at("2026-12-04T00:40Z"), DEC3, [], SETTINGS)
     assert (late.action, late.last_chance, late.open_games, late.first_tip) == ("lock", True, 2, at("2026-12-04T01:00Z"))
-    later = decide(at("2026-12-04T01:10Z"), DEC3, [], SETTINGS)
+    assert (decide(at("2026-12-04T01:10Z"), DEC3, [], SETTINGS).action) == "backup"
+    backed = replace(DEC3, games=DEC3.games[:2] + (game("3", "2026-12-04T03:00Z", backups=("elo", "margin")),))
+    later = decide(at("2026-12-04T01:10Z"), backed, [tried("2026-12-04T00:55Z", "saved", "backup")], SETTINGS)
     assert (later.action, later.opens_at, later.open_games) == ("wait", at("2026-12-04T02:00Z"), 1)
+    assert later.reason.endswith("runs from 9:00 PM ET (8:00 PM CST); backup saved")
 
 
 # --- which games are open -------------------------------------------------------------------
@@ -347,8 +352,9 @@ def test_the_off_day_refresh(now, newest, tomorrow, nearby, action, why):
 
 
 def test_a_day_with_an_open_game_never_refreshes():
-    for now in ("2026-12-03T15:00Z", "2026-12-03T20:00Z"):
-        assert decide(at(now), DEC3, [], SETTINGS).action == "wait"
+    for now in ("2026-12-03T15:00Z", "2026-12-03T20:00Z"):   # 10:00 AM and 3:00 PM ET (the backup's hours)
+        assert decide(at(now), DEC3, [], SETTINGS).action != "refresh"
+        assert decide(at(now), DEC3, [], AutoSettings(backup=False)).action == "wait"
 
 
 def test_a_refresh_is_a_try_and_never_ends_the_day():
@@ -1940,6 +1946,7 @@ def test_the_dry_run_explains_the_decision_and_writes_nothing(slate, monkeypatch
         "Dry run at 6:30 PM ET on Thu Dec 3 (5:30 PM CST). Nothing is downloaded, written or started.",
         "Today (ET): Thu Dec 3 · 2 game(s) · first tip 7:30 PM ET (6:30 PM CST) · 0 saved by elo and margin",
         "Tries today: none (at most 4)",
+        "Backup today: none: the lock runs save from 6:30 PM ET (5:30 PM CST)",
         "Decision: lock. 2 open; first tip 7:30 PM ET; lock run 1 of 4.",
         "A lock run downloads, runs the data checks, fetches the injury report and saves once an injury report from "
         "the last 60 minutes is in (or at its last chance).",
@@ -1951,8 +1958,8 @@ def test_the_dry_run_explains_the_decision_and_writes_nothing(slate, monkeypatch
 def test_the_dry_run_shows_the_keep_awake_and_the_git_guard(slate, monkeypatch):
     monkeypatch.setattr(autorun, "git_check", lambda root: "uncommitted changes in src")
     early = autorun.explain(slate, at("2026-12-03T23:15Z"))
-    assert early[3] == "Decision: wait. 2 open; first tip 7:30 PM ET; runs from 6:30 PM ET (5:30 PM CST)."
-    assert early[4] == "The check would stay awake (caffeinate) until the window opens, then decide again."
+    assert early[4] == "Decision: wait. 2 open; first tip 7:30 PM ET; runs from 6:30 PM ET (5:30 PM CST)."
+    assert early[5] == "The check would stay awake (caffeinate) until the window opens, then decide again."
     due = autorun.explain(slate, at("2026-12-03T23:30Z"))
     assert due[-1] == "Git guard: uncommitted changes in src, so this run would be skipped (code_not_committed)."
 

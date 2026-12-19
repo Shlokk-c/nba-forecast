@@ -746,10 +746,10 @@ def test_after_the_switch_a_lock_failure_is_isolated_by_role(broken, db, tmp_pat
     monkeypatch.setattr(forecast, "utc_now", lambda: NOW)
     real = forecast.lock_predictions
 
-    def lock(conn, predictions, settings, now_utc=None, model="elo"):
+    def lock(conn, predictions, settings, now_utc=None, model="elo", **kwargs):
         if model == broken:
             raise sqlite3.OperationalError("database is locked")
-        return real(conn, predictions, settings, now_utc, model=model)
+        return real(conn, predictions, settings, now_utc, model=model, **kwargs)
 
     monkeypatch.setattr(forecast, "lock_predictions", lock)
     cfg = config_for(db, tmp_path / "reports", main_model="margin2")
@@ -806,10 +806,10 @@ def test_update_names_the_models_it_found_locked_when_margin2_failed(failure, db
     if failure == "lock":
         real = forecast.lock_predictions
 
-        def lock(conn, predictions, settings, now_utc=None, model="elo"):
+        def lock(conn, predictions, settings, now_utc=None, model="elo", **kwargs):
             if model == "margin2":
                 raise sqlite3.OperationalError("database is locked")
-            return real(conn, predictions, settings, now_utc, model=model)
+            return real(conn, predictions, settings, now_utc, model=model, **kwargs)
 
         monkeypatch.setattr(forecast, "lock_predictions", lock)
         monkeypatch.setattr(forecast, "run_models", lambda *a, **k: forecast.Models(models))   # its own `skipped`

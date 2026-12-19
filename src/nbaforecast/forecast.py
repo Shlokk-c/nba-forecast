@@ -8,6 +8,11 @@ Three models are locked side by side: elo, margin and margin2. main_model in con
 (margin) leads, and the other of margin and margin2 is the challenger (challenger_model):
 margin2 until a switch, margin after it. margin2 replaces margin only by the switch rule
 below, judged on the live log, and only by a manual edit of main_model in config.yaml.
+
+The automatic update also saves a backup earlier on each game day (BACKUP_TABLE, from 12:00 PM
+ET). A game's forecast is the regular save when there is one, else that backup (prediction_log),
+so a game still gets graded when the regular save never happened. Backups never count toward
+the switch rule: head_to_head compares them apart.
 """
 
 import json
@@ -45,10 +50,12 @@ SWITCH_MIN_SHARED_GAMES = 500
 # Two models' forecasts of a game are compared only when locked in the same run: within this
 # many minutes of each other (margin2 is locked about 30 seconds after elo and margin, once it
 # is built), or both inside one automatic run's start and end, as the job's runs.jsonl records
-# them. One run downloads once and reads one injury report, and holds the run lock, so nothing
-# else saves in between, however long the Mac sleeps in it (Dec 13, 2026: margin2 42 minutes
-# after margin). A forecast locked in a later run may know a newer injury report.
+# them (lock runs and backup runs). One run downloads once and reads one injury report, and holds
+# the run lock, so nothing else saves in between, however long the Mac sleeps in it (Dec 13, 2026:
+# margin2 42 minutes after margin). A forecast locked in a later run may know a newer injury report.
 SAME_RUN_MINUTES = 15
+LOG_TABLE = "predictions"              # the prediction log: the regular save before tip-off
+BACKUP_TABLE = "backup_predictions"    # the automatic update's backup save, earlier the same day
 
 
 @dataclass
@@ -144,7 +151,7 @@ def add_margin2(conn, cfg: Config, models: Models) -> Models:
 
 
 def run_and_lock(conn, cfg: Config, *, lock: bool = True, status=None,
-                 day: date | None = None) -> tuple[Models, dict[str, int]]:
+                 day: date | None = None, table: str = LOG_TABLE) -> tuple[Models, dict[str, int]]:
     """Every model's forecasts (as run_models), locked in two steps: what `nba update` and
     `nba today` run.
 
@@ -155,20 +162,21 @@ def run_and_lock(conn, cfg: Config, *, lock: bool = True, status=None,
     leaves it out. lock=False only runs the models. `status(text)`, when given, returns a
     context manager shown while each step runs (the command line's spinner). `day`, when
     given (the automatic update passes the Eastern day it is saving), makes both lock steps
-    save nothing once it is no longer that day. Returns the models (skipped models in
-    `skipped`) and how many forecasts each model saved.
+    save nothing once it is no longer that day. `table` is where they are saved: the
+    prediction log, or BACKUP_TABLE for the automatic update's backup run. Returns the models
+    (skipped models in `skipped`) and how many forecasts each model saved.
     """
     status = status or (lambda text: nullcontext())
     challenger = challenger_model(cfg)
     with status("Running the models..."):
         models = run_models(conn, cfg, include_margin2=False)
-    saved = lock_all(conn, models, challenger=challenger, day=day) if lock else {}
+    saved = lock_all(conn, models, challenger=challenger, day=day, table=table) if lock else {}
     ran = CHALLENGER in models or CHALLENGER in models.skipped
     if cfg.margin2.enabled and models.features is not None and not ran:
         with status("Running margin2 (under a minute on the full database)..."):
             add_margin2(conn, cfg, models)
         if lock and CHALLENGER in models:
-            saved.update(lock_all(conn, models, challenger=challenger, only=(CHALLENGER,), day=day))
+            saved.update(lock_all(conn, models, challenger=challenger, only=(CHALLENGER,), day=day, table=table))
     return models, saved
 
 
@@ -270,7 +278,8 @@ def missing_players(fc: ModelForecast, row, side: str) -> list[tuple[str, float]
 
 
 def lock_all(conn, models: dict[str, ModelForecast], now_utc: datetime | None = None, *,
-             challenger: str = CHALLENGER, only=None, day: date | None = None) -> dict[str, int]:
+             challenger: str = CHALLENGER, only=None, day: date | None = None,
+             table: str = LOG_TABLE) -> dict[str, int]:
     """Lock today's forecasts from the models in `models` (or only those named in `only`),
     under one rule and one clock.
 
@@ -281,7 +290,8 @@ def lock_all(conn, models: dict[str, ModelForecast], now_utc: datetime | None = 
     it costs the others nothing: it is recorded in models.skipped when `models` came from
     run_models, and otherwise raised once the others are locked. Any other model's failure is
     raised at once. With `day` given, nothing is saved once that clock is past that Eastern day
-    (wrong_day): a run that froze while the Mac slept can't save the next day's games.
+    (wrong_day): a run that froze while the Mac slept can't save the next day's games. `table`
+    is the table they go to (lock_predictions).
     """
     now_utc = now_utc or utc_now()
     if wrong_day(now_utc, day):
@@ -293,7 +303,7 @@ def lock_all(conn, models: dict[str, ModelForecast], now_utc: datetime | None = 
             continue
         fc = models[name]
         try:
-            saved[name] = lock_predictions(conn, fc.predictions, fc.settings, now_utc, model=name)
+            saved[name] = lock_predictions(conn, fc.predictions, fc.settings, now_utc, model=name, table=table)
         except Exception as error:
             if name != challenger:
                 raise
@@ -454,14 +464,18 @@ def why_nothing_saved(conn, now_utc: datetime | None = None, models: dict | None
 
 
 def lock_predictions(conn, predictions: pd.DataFrame, settings, now_utc: datetime | None = None,
-                     model: str = MODEL, *, day: date | None = None) -> int:
+                     model: str = MODEL, *, day: date | None = None, table: str = LOG_TABLE) -> int:
     """Save forecasts for today's games that haven't tipped off.
 
     Only today's: tomorrow's forecast should include tonight's results, and a saved
     forecast can't be replaced. Insert-only: a game that already has a saved forecast
     keeps it, even if the model or the data changes later. Returns how many were saved.
     With `day` given, nothing is saved unless it is still that Eastern day (wrong_day).
+    `table` is the prediction log (LOG_TABLE) or the backup save's table (BACKUP_TABLE), which
+    has the same columns and the same rule: a backup row never blocks the regular save.
     """
+    if table not in (LOG_TABLE, BACKUP_TABLE):
+        raise ValueError(f"forecasts are saved to {LOG_TABLE} or {BACKUP_TABLE}, not {table}")
     now_utc = now_utc or utc_now()
     if wrong_day(now_utc, day):
         return 0
@@ -481,16 +495,36 @@ def lock_predictions(conn, predictions: pd.DataFrame, settings, now_utc: datetim
             for g in p[window].itertuples(index=False)]
     with conn:
         before = conn.total_changes
-        conn.executemany("INSERT OR IGNORE INTO predictions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        conn.executemany(f"INSERT OR IGNORE INTO {table} VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
         return conn.total_changes - before
 
 
+def has_backup_table(conn) -> bool:
+    """Whether the database has the backup table yet. store.connect makes it, so a database that
+    no write has opened since the table was added has none: every reader of it asks first (the
+    automatic update's check opens the database without the schema script)."""
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                        (BACKUP_TABLE,)).fetchone() is not None
+
+
 def prediction_log(conn, model: str = MODEL) -> pd.DataFrame:
-    """Every saved forecast, with the final score once the game has been played."""
-    log = pd.read_sql_query("""
-        SELECT p.*, g.status, g.home_pts, g.away_pts
-        FROM predictions p LEFT JOIN games g ON g.game_id = p.game_id
-        WHERE p.model = ? ORDER BY p.game_date DESC, p.tip_utc DESC""", conn, params=(model,))
+    """Every saved forecast, with the final score once the game has been played.
+
+    A game's forecast is the regular save (the prediction log) when there is one, otherwise the
+    automatic update's backup save of that day (BACKUP_TABLE), with `backup` True. Both were saved
+    before tip-off, and which one counts depends only on which saves exist, never on a result.
+    Example: on a day the Mac slept through the evening save, the noon backups are graded.
+    """
+    backups = has_backup_table(conn)
+    rows = "SELECT p.*, 0 AS backup FROM predictions p WHERE p.model = ?"
+    if backups:
+        rows += f""" UNION ALL SELECT b.*, 1 AS backup FROM {BACKUP_TABLE} b WHERE b.model = ? AND NOT EXISTS
+                     (SELECT 1 FROM predictions p WHERE p.game_id = b.game_id AND p.model = b.model)"""
+    log = pd.read_sql_query(f"""
+        SELECT s.*, g.status, g.home_pts, g.away_pts
+        FROM ({rows}) s LEFT JOIN games g ON g.game_id = s.game_id
+        ORDER BY s.game_date DESC, s.tip_utc DESC""", conn, params=(model, model) if backups else (model,))
+    log["backup"] = log["backup"].astype(bool)
     final = log["status"] == "final"
     log["home_won"] = (log["home_pts"] > log["away_pts"]).where(final)
     log["hit"] = ((log["home_prob"] >= 0.5) == log["home_won"]).where(final)
@@ -544,30 +578,22 @@ def head_to_head(conn, model_a: str, model_b: str, runs=()) -> dict:
                          games, through (the last one's date), brier_a, brier_b, brier_diff
                          and brier_diff_se on them
         rule             progress toward the agreed switch rule (switch_rule)
+        backup           the same comparison on the backup saves, for games the regular saves
+                         don't pair (backup_head_to_head; None when there are none): shown
+                         apart, and never part of the numbers above or of the rule
+
+    Only the regular saves (the prediction log) count above: the agreed rule was set on them.
 
     Example: on 2 games, a says 0.6 and 0.7 for the home team, b says 0.8 and 0.4, and the
     home team wins both. a's Brier is (0.16 + 0.09) / 2 = 0.125, b's (0.04 + 0.36) / 2 =
     0.2, so brier_diff = 0.075, from per-game differences -0.12 and 0.27.
     """
-    shared = pd.read_sql_query("""
-        SELECT a.game_id, a.locked_at_utc AS locked_a, b.locked_at_utc AS locked_b,
-               a.home_prob AS prob_a, a.home_margin AS margin_a, b.home_prob AS prob_b, b.home_margin AS margin_b,
-               g.game_id AS stored, g.status, g.game_date, g.tip_utc, g.home_pts, g.away_pts
-        FROM predictions a JOIN predictions b ON b.game_id = a.game_id AND b.model = ?
-        LEFT JOIN games g ON g.game_id = a.game_id
-        WHERE a.model = ?""", conn, params=(model_b, model_a))
-
     def only(first: str, second: str) -> int:
         return conn.execute("""SELECT COUNT(*) FROM predictions p WHERE p.model = ? AND NOT EXISTS
                                (SELECT 1 FROM predictions q WHERE q.model = ? AND q.game_id = p.game_id)""",
                             (first, second)).fetchone()[0]
 
-    stamp = lambda column: pd.to_datetime(shared[column], utc=True, format="ISO8601")
-    apart = ~same_run(stamp("locked_a"), stamp("locked_b"), runs)
-    same = shared[~apart]
-    gone = int(same["stored"].isna().sum())
-    done = same[(same["status"] == "final") & same["home_pts"].notna() & same["away_pts"].notna()]
-    done = done.sort_values(["game_date", "tip_utc", "game_id"])
+    same, apart, gone, done = _same_run_pairs(_pairs(conn, LOG_TABLE, model_a, model_b), runs)
     every = _compared(done)
     out = {"model_a": model_a, "model_b": model_b, "games": every["games"],
            "pending": int(len(same) - len(done) - gone), "apart": int(apart.sum()), "gone": gone,
@@ -581,7 +607,54 @@ def head_to_head(conn, model_a: str, model_b: str, runs=()) -> dict:
                            "brier_a": decided["a"]["brier"], "brier_b": decided["b"]["brier"],
                            "brier_diff": decided["brier_diff"], "brier_diff_se": decided["brier_diff_se"]}
     out["rule"] = switch_rule(out)
+    out["backup"] = backup_head_to_head(conn, model_a, model_b, set(same["game_id"]), runs)
     return out
+
+
+def backup_head_to_head(conn, model_a: str, model_b: str, paired=(), runs=()) -> dict | None:
+    """The two models on their backup saves (BACKUP_TABLE), for the games the regular saves don't
+    pair: one of the models has no regular save of the game, or the two were saved in different
+    runs. `paired` holds the games head_to_head compares on the regular saves, which are left out
+    here. A regular save is never paired with a backup: the two come from different downloads and
+    injury reports. Two backups pair only when saved in the same run (same_run). None when no game
+    has two backups to compare; otherwise games, pending, apart, gone, a, b, brier_diff and
+    brier_diff_se, as head_to_head has them. Never counted toward the switch rule."""
+    if not has_backup_table(conn):
+        return None
+    pairs = _pairs(conn, BACKUP_TABLE, model_a, model_b)
+    pairs = pairs[~pairs["game_id"].isin(set(paired))]
+    if pairs.empty:
+        return None
+    same, apart, gone, done = _same_run_pairs(pairs, runs)
+    scores = _compared(done)
+    return {"games": scores["games"], "pending": int(len(same) - len(done) - gone), "apart": int(apart.sum()),
+            "gone": gone, "a": scores["a"], "b": scores["b"], "brier_diff": scores["brier_diff"],
+            "brier_diff_se": scores["brier_diff_se"]}
+
+
+def _pairs(conn, table: str, model_a: str, model_b: str) -> pd.DataFrame:
+    """The games both models have a forecast of in `table` (LOG_TABLE or BACKUP_TABLE): both
+    forecasts and save times, and the game as the schedule has it now (stored is null for a game
+    no longer on it)."""
+    return pd.read_sql_query(f"""
+        SELECT a.game_id, a.locked_at_utc AS locked_a, b.locked_at_utc AS locked_b,
+               a.home_prob AS prob_a, a.home_margin AS margin_a, b.home_prob AS prob_b, b.home_margin AS margin_b,
+               g.game_id AS stored, g.status, g.game_date, g.tip_utc, g.home_pts, g.away_pts
+        FROM {table} a JOIN {table} b ON b.game_id = a.game_id AND b.model = ?
+        LEFT JOIN games g ON g.game_id = a.game_id
+        WHERE a.model = ?""", conn, params=(model_b, model_a))
+
+
+def _same_run_pairs(pairs: pd.DataFrame, runs=()) -> tuple[pd.DataFrame, pd.Series, int, pd.DataFrame]:
+    """Split _pairs' games: (the pairs saved in the same run, which pairs weren't (a mask over
+    `pairs`), how many same-run games are no longer scheduled, and the same-run games that are
+    graded, by date and tip-off)."""
+    stamp = lambda column: pd.to_datetime(pairs[column], utc=True, format="ISO8601")
+    apart = ~same_run(stamp("locked_a"), stamp("locked_b"), runs)
+    same = pairs[~apart]
+    gone = int(same["stored"].isna().sum())
+    done = same[(same["status"] == "final") & same["home_pts"].notna() & same["away_pts"].notna()]
+    return same, apart, gone, done.sort_values(["game_date", "tip_utc", "game_id"])
 
 
 def _compared(done: pd.DataFrame) -> dict:
@@ -684,6 +757,22 @@ def head_to_head_extras(h2h: dict) -> str:
              f"{h2h['apart']} locked in different runs (left out)" if h2h["apart"] else "",
              f"{h2h['gone']} no longer scheduled" if h2h["gone"] else ""]
     return "".join(f"; {p}" for p in parts if p)
+
+
+def backup_line(h2h: dict) -> str:
+    """'Backup saves (not counted toward the switch rule): margin vs margin2 on 5 graded games: Brier
+    0.2300 vs 0.2250 (difference -0.0050 ± 0.0100); 2 more pending', from head_to_head's `backup`
+    block ('' when it has none)."""
+    b = h2h.get("backup")
+    if not b:
+        return ""
+    fmt = lambda x: "—" if x is None else f"{x:.4f}"
+    diff = "—" if b["brier_diff"] is None else f"{b['brier_diff']:+.4f}"
+    if b["brier_diff_se"] is not None:
+        diff += f" ± {b['brier_diff_se']:.4f}"
+    return (f"Backup saves (not counted toward the switch rule): {h2h['model_a']} vs {h2h['model_b']} on "
+            f"{b['games']} graded game{'s' if b['games'] != 1 else ''}: Brier {fmt(b['a']['brier'])} vs "
+            f"{fmt(b['b']['brier'])} (difference {diff})" + head_to_head_extras(b))
 
 
 def missing_in_points(listed, points_per_value: float) -> list[tuple[str, float]]:

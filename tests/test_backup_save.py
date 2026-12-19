@@ -1,0 +1,443 @@
+"""The backup save: on a game day the automatic update also saves every open game earlier, from
+12:00 PM ET, to a table of its own (forecast.BACKUP_TABLE). A backup is graded only for a game and
+model with no regular save, so a game still counts when the Mac sleeps through the evening save
+(Dec 12, 15 and 17, 2026 lost 5 games that way). Backups never count toward the switch rule.
+
+Uses test_autorun's fakes (the slate: Dec 3, 2026, games at 7:30 and 8:00 PM ET). Nothing here
+downloads or shows a notification.
+"""
+
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+
+import pytest
+from test_autorun import (D, DEC3, SETTINGS, Child, add_game, add_prediction, at, cfg, check, chicago,  # noqa: F401
+                          day_state, decide, ended, game, slate, steps, tried)
+
+from nbaforecast import autorun, autorun_entry, forecast
+from nbaforecast.config import AutoSettings
+from nbaforecast.data import store
+
+NOON = "2026-12-03T17:00Z"            # 12:00 PM ET on Dec 3
+BACKED = ("elo", "margin")            # the required models
+
+
+def add_backup(conn, game_id, day, model, locked="2026-12-03T17:01:00Z", prob=0.5):
+    conn.execute(f"INSERT OR IGNORE INTO {forecast.BACKUP_TABLE} (game_id, model, locked_at_utc, game_date, "
+                 "home_team_id, away_team_id, home_prob, home_margin, settings) VALUES (?, ?, ?, ?, 1, 2, ?, 0.0, '{}')",
+                 (game_id, model, locked, day, prob))
+
+
+def count(cfg, table):
+    with closing(sqlite3.connect(cfg.database)) as conn:
+        return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+# --- when it runs: decide() -----------------------------------------------------------------
+
+@pytest.mark.parametrize("now, action, why", [
+    ("2026-12-03T16:45Z", "wait", "runs from 6:30 PM ET (5:30 PM CST); backup from 12:00 PM ET (11:00 AM CST)"),
+    ("2026-12-03T16:58Z", "backup", "backup save 1 of 2; lock runs from 6:30 PM ET (5:30 PM CST)"),   # 2 min early
+    (NOON, "backup", "backup save 1 of 2; lock runs from 6:30 PM ET (5:30 PM CST)"),
+    ("2026-12-03T22:45Z", "backup", "backup save 1 of 2; lock runs from 6:30 PM ET (5:30 PM CST)"),   # 5:45 PM ET
+    ("2026-12-03T23:00Z", "wait", "runs from 6:30 PM ET (5:30 PM CST)"),   # 30 minutes before the window: too close
+    ("2026-12-03T23:30Z", "lock", "lock run 1 of 4"),                       # never inside the window
+])
+def test_dec_3_backs_up_from_noon_until_half_an_hour_before_the_window(now, action, why):
+    decision = decide(at(now), DEC3, [], SETTINGS)
+    assert (decision.action, decision.reason) == (action, f"3 open; first tip 7:30 PM ET; {why}")
+    assert decision.opens_at == (at("2026-12-03T23:30Z") if action == "wait" else None)   # only a wait has one
+
+
+@pytest.mark.parametrize("day, tip, before, opens", [
+    ("2026-12-25", "2026-12-25T17:00Z", "2026-12-25T12:58Z", "2026-12-25T13:00Z"),   # noon tip: 8:00 AM ET, exactly
+    ("2026-12-13", "2026-12-13T19:30Z", "2026-12-13T15:15Z", "2026-12-13T15:30Z"),   # 2:30 PM tip: 4 hours before
+    ("2027-01-17", "2027-01-17T15:30Z", "2027-01-17T12:45Z", "2027-01-17T13:00Z"),   # 10:30 AM tip (London): 8:00 AM
+])
+def test_an_early_first_tip_backs_up_4_hours_before_it_never_before_8_am_et(day, tip, before, opens):
+    state = day_state(day, game("1", tip))
+    assert decide(at(before), state, [], SETTINGS).action == "wait"
+    assert decide(at(opens), state, [], SETTINGS).action == "backup"
+    first = autorun.at_hour_et(state.day, 8)
+    assert autorun.backup_opens_at(state.day, at(tip), SETTINGS) == max(min(at(tip) - autorun.BACKUP_LEAD,
+                                                                            autorun.at_hour_et(state.day, 12)), first)
+
+
+def test_christmas_skips_the_backup_within_30_minutes_of_its_11_am_window():
+    xmas = day_state("2026-12-25", game("1", "2026-12-25T17:00Z"))
+    assert decide(at("2026-12-25T15:15Z"), xmas, [], SETTINGS).action == "backup"   # 10:15 AM ET
+    assert decide(at("2026-12-25T15:30Z"), xmas, [], SETTINGS).action == "wait"     # 10:30 AM ET
+
+
+def test_a_later_backup_hour_moves_it_and_off_turns_it_off():
+    assert decide(at(NOON), DEC3, [], AutoSettings(backup_hour_et=14)).action == "wait"
+    assert decide(at("2026-12-03T19:00Z"), DEC3, [], AutoSettings(backup_hour_et=14)).action == "backup"
+    assert {decide(at(f"2026-12-03T{h}:00Z"), DEC3, [], AutoSettings(backup=False)).action
+            for h in range(13, 23)} == {"wait"}
+    with pytest.raises(ValueError, match="backup_hour_et must be between 8 and 16"):
+        AutoSettings(backup_hour_et=7)
+
+
+def test_one_backup_holds_the_day_and_the_check_waits_for_the_window():
+    backed = replace(DEC3, games=tuple(replace(g, backups=frozenset(BACKED)) for g in DEC3.games))
+    decision = decide(at("2026-12-03T17:15Z"), backed, [tried(NOON, "saved", "backup")], SETTINGS)
+    assert (decision.action, decision.reason) == ("wait", "3 open; first tip 7:30 PM ET; runs from 6:30 PM ET "
+                                                          "(5:30 PM CST); backup saved")
+    half = replace(DEC3, games=tuple(replace(g, backups=frozenset({"elo"})) for g in DEC3.games))   # margin failed
+    assert decide(at("2026-12-03T17:15Z"), half, [tried(NOON, "required_missing", "backup")], SETTINGS).action == "backup"
+
+
+def test_a_failed_backup_goes_again_10_minutes_later_once():
+    failed = [tried(NOON, "download_failed", "backup")]
+    soon = decide(at("2026-12-03T17:05Z"), DEC3, failed, SETTINGS)
+    assert (soon.action, soon.reason.split("; ")[-1]) == ("wait", "backup from 12:10 PM ET")
+    again = decide(at("2026-12-03T17:15Z"), DEC3, failed, SETTINGS)
+    assert (again.action, again.reason.split("; ")[2]) == ("backup", "backup save 2 of 2")
+    twice = failed + [tried("2026-12-03T17:15Z", "interrupted", "backup")]
+    done = decide(at("2026-12-03T18:00Z"), DEC3, twice, SETTINGS)
+    assert (done.action, done.reason.split("; ")[-1]) == ("wait", "no backup today (its 2 tries are used)")
+
+
+@pytest.mark.parametrize("outcome", autorun.BACKUP_ENDS)
+def test_a_backup_that_failed_for_good_isnt_tried_again(outcome):
+    decision = decide(at("2026-12-03T17:30Z"), DEC3, [tried(NOON, outcome, "backup")], SETTINGS)
+    assert (decision.action, decision.reason.split("; ")[-1]) == ("wait", f"no backup today ({autorun.REASONS[outcome]})")
+
+
+def test_backups_never_use_the_4_tries_or_end_the_lock_runs():
+    backups = [tried(NOON, "checks_failed", "backup"), tried("2026-12-03T17:15Z", "crashed", "backup")]
+    assert autorun.day_ended(backups) == ""
+    locks = [tried("2026-12-03T23:30Z", "deferred_no_report"), tried("2026-12-03T23:40Z", "download_failed"),
+             tried("2026-12-03T23:50Z", "db_locked")]
+    decision = decide(at("2026-12-04T00:00Z"), DEC3, backups + locks, SETTINGS)
+    assert (decision.action, decision.last_chance) == ("lock", True)
+    assert decision.reason.endswith("lock run 4 of 4 (last chance)")
+    assert autorun.tries_text(backups + locks, SETTINGS).startswith("3 of 4: lock at 5:30 PM CST deferred_no_report")
+
+
+def test_a_backup_counts_for_the_10_minutes_between_tries():
+    window = AutoSettings(lead_minutes=180)   # the window opens at 4:30 PM ET
+    started = [tried("2026-12-03T21:25Z", "saved", "backup")]
+    assert decide(at("2026-12-03T21:30Z"), DEC3, started, window).action == "wait"
+    assert decide(at("2026-12-03T21:35Z"), DEC3, started, window).action == "lock"
+
+
+def test_a_day_with_nothing_open_refreshes_as_before_whatever_its_backups():
+    saved = day_state("2026-12-03", game("1", "2026-12-04T00:30Z", models=BACKED, backups=BACKED), tomorrow=0)
+    tries = [tried(NOON, "saved", "backup"), tried("2026-12-03T23:30Z", "saved")]
+    assert decide(at("2026-12-04T00:00Z"), saved, tries, SETTINGS).reason.startswith("no game left to save today")
+
+
+# --- the run ----------------------------------------------------------------------------------
+
+def backups_saved_by(steps, monkeypatch):
+    """run_and_lock, faked to save each open game to the table it's given, as the real one does."""
+    def run_and_lock(conn, cfg, *, lock=True, status=None, day=None, table=forecast.LOG_TABLE):
+        steps.calls.append("models")
+        steps.lock_day, steps.table = day, table
+        now = autorun.stamp(forecast.utc_now())
+        rows = conn.execute("SELECT game_id FROM games WHERE game_date = ? AND status = 'scheduled' AND tip_utc > ?",
+                            (day.isoformat(), now)).fetchall()
+        for model in steps.saves:
+            for (game_id,) in rows:
+                conn.execute(f"INSERT OR IGNORE INTO {table} (game_id, model, locked_at_utc, game_date, home_team_id, "
+                             "away_team_id, home_prob, home_margin, settings) VALUES (?, ?, ?, ?, 1, 2, 0.5, 0.0, '{}')",
+                             (game_id, model, now, day.isoformat()))
+        conn.commit()
+        models = forecast.Models({name: None for name in steps.saves})
+        return models, {name: len(rows) for name in steps.saves}
+
+    monkeypatch.setattr(forecast, "run_and_lock", run_and_lock)
+
+
+@pytest.fixture
+def noon(steps, monkeypatch):
+    steps.now = at(NOON)
+    steps.report_at = "2026-12-03T16:45:00Z"   # 11:45 AM ET
+    backups_saved_by(steps, monkeypatch)
+    return steps
+
+
+def test_a_backup_run_downloads_checks_fetches_the_report_and_saves_only_to_the_backup_table(noon):
+    out = noon.attempt("backup")
+    assert noon.calls == ["update", "checks", "report", "models"]
+    assert (out.outcome, out.detail, out.saved) == ("saved", "elo 2, margin 2, margin2 2", {"elo": 2, "margin": 2,
+                                                                                         "margin2": 2})
+    assert (noon.table, noon.lock_day) == (forecast.BACKUP_TABLE, D)
+    assert out.locked_at == {m: "2026-12-03T17:00:00Z" for m in ("elo", "margin", "margin2")}
+    assert (out.report, out.report_current, out.gaps, out.tipped) == ("2026-12-03T16:45:00Z", True, {}, {})
+    assert (count(noon.cfg, forecast.BACKUP_TABLE), count(noon.cfg, "predictions")) == (6, 0)
+    result = json.loads(autorun.paths(noon.cfg).result.read_text())
+    assert (result["kind"], result["outcome"]) == ("backup", "saved")
+    assert "Backup save: 2 elo, 2 margin, 2 margin2 new forecast(s) saved." in noon.lines
+
+
+def test_a_backup_never_waits_for_a_newer_injury_report(noon):
+    noon.report_at = None
+    out = noon.attempt("backup")
+    assert (out.outcome, out.report, out.report_current) == ("saved", None, False)
+
+
+def test_a_backup_run_gates_itself(noon):
+    noon.now = at("2026-12-03T16:30Z")   # 11:30 AM ET
+    out = noon.attempt("backup")
+    assert (out.outcome, out.detail, noon.calls) == ("not_open_yet", "the backup save starts at 12:00 PM ET "
+                                                                     "(11:00 AM CST)", [])
+    noon.now = at(NOON)
+    noon.cfg = replace(noon.cfg, auto=replace(noon.cfg.auto, backup=False))
+    assert noon.attempt("backup").detail == "backup saves are off (auto.backup: false)"
+
+
+def test_a_second_backup_finds_the_games_backed_up(noon):
+    assert noon.attempt("backup").outcome == "saved"
+    noon.calls.clear()
+    out = noon.attempt("backup")
+    assert (out.outcome, out.detail, noon.calls) == ("nothing_open", "every game left today has a backup", [])
+
+
+def test_the_lock_window_opening_during_a_backup_doesnt_stop_it(noon):
+    noon.now = at("2026-12-03T23:35Z")   # the Mac slept through the afternoon in the middle of the run
+    assert noon.attempt("backup").outcome == "saved"
+    assert count(noon.cfg, "predictions") == 0
+
+
+def test_a_backup_doesnt_block_the_regular_save(noon, monkeypatch):
+    noon.attempt("backup")
+    noon.now = at("2026-12-03T23:30Z")
+    noon.report_at = "2026-12-03T23:00:00Z"
+    out = noon.attempt("lock")
+    assert (out.outcome, out.saved, noon.table) == ("saved", {"elo": 2, "margin": 2, "margin2": 2}, forecast.LOG_TABLE)
+    assert (count(noon.cfg, "predictions"), count(noon.cfg, forecast.BACKUP_TABLE)) == (6, 6)
+
+
+# --- the check end to end ---------------------------------------------------------------------
+
+class BackupChild(Child):
+    """test_autorun's child, saving a backup run's forecasts to the backup table as the real one does."""
+
+    def finish(self):
+        if self.arg("--kind") != "backup":
+            return super().finish()
+        with closing(sqlite3.connect(self.cfg.database)) as conn:
+            for model in ("elo", "margin", "margin2"):
+                for (game_id,) in conn.execute("SELECT game_id FROM games WHERE game_date = ? AND tip_utc > ?",
+                                               (self.arg("--day"), autorun.stamp(forecast.utc_now()))).fetchall():
+                    add_backup(conn, game_id, self.arg("--day"), model, autorun.stamp(forecast.utc_now()))
+            conn.commit()
+        autorun.write_json(autorun.paths(self.cfg).result, {
+            "run_id": self.arg("--run-id"), "day": self.arg("--day"), "kind": "backup", "outcome": "saved",
+            "detail": "", "saved": {"elo": 2, "margin": 2, "margin2": 2}, "skipped": {}, "requests": 7, "seconds": 40.0})
+        self.returncode = 0
+
+
+@pytest.fixture
+def day_of(check, monkeypatch):
+    monkeypatch.setattr(check, "start_child", lambda argv, env, log_path: check.children.append(
+        BackupChild(argv, env, log_path, check.cfg)) or check.children[-1])
+    monkeypatch.setattr(autorun, "start_child", check.start_child)
+    return check
+
+
+def test_the_noon_check_backs_up_then_the_evening_check_locks(day_of):
+    day_of.now = at(NOON)
+    assert day_of.tick() == 0
+    (child,) = day_of.children
+    assert child.arg("--kind") == "backup" and "--last-chance" not in child.argv
+    start, end = day_of.records()
+    assert (start["kind"], start["number"], end["kind"], end["outcome"]) == ("backup", 1, "backup", "saved")
+    assert day_of.sent == []
+    day_of.now = at("2026-12-03T17:15Z")   # backed up: nothing more until the window
+    assert day_of.tick() == 0 and len(day_of.children) == 1
+    day_of.now = at("2026-12-03T23:30Z")
+    assert day_of.tick() == 0 and day_of.children[-1].arg("--kind") == "lock"
+    lock_start = day_of.records("start")[-1]
+    assert (lock_start["kind"], lock_start["number"]) == ("lock", 1)   # the lock runs count apart from the backup
+    assert (count(day_of.cfg, "predictions"), count(day_of.cfg, forecast.BACKUP_TABLE)) == (6, 6)
+
+
+def test_a_backup_that_left_a_required_model_out_is_required_missing_and_sends_nothing(day_of, monkeypatch):
+    finish = BackupChild.finish
+
+    def margin_fails(self):
+        finish(self)
+        with closing(sqlite3.connect(self.cfg.database)) as conn:
+            conn.execute(f"DELETE FROM {forecast.BACKUP_TABLE} WHERE model = 'margin'")
+            conn.commit()
+
+    monkeypatch.setattr(BackupChild, "finish", margin_fails)
+    day_of.now = at(NOON)
+    day_of.tick()
+    (end,) = day_of.records("end")
+    assert (end["outcome"], end["detail"]) == ("required_missing", "2 game(s) still to tip have no backup from margin")
+    assert day_of.sent == []
+
+
+# --- notices ----------------------------------------------------------------------------------
+
+def test_a_backup_run_sends_no_notice_whatever_its_outcome(cfg):
+    for outcome in ("download_failed", "crashed", "stale", "required_missing"):
+        assert autorun.notices_due(cfg, D, at(NOON), ended(outcome, kind="backup"), [], [at(NOON)]) == []
+
+
+def test_the_missed_notice_says_the_backup_still_has_the_lost_games(cfg):
+    tip = at("2026-12-04T00:30Z")
+    end = ended("tipped", tipped={"elo": 1, "margin": 1, "margin2": 1}, gaps={"elo": 1, "margin": 1, "margin2": 1})
+    (kind, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:00Z"), end, [], [], lost=[tip], backed=[tip])
+    assert kind == "missed"
+    assert text == ("Dec 3: nothing saved: the game at 7:30 PM ET (6:30 PM CST) tipped before the run could save it. "
+                    "The backup saved earlier today has it, so it is still graded.")
+    two = [tip, at("2026-12-04T01:00Z")]
+    (_, some), = autorun.notices_due(cfg, D, at("2026-12-04T01:30Z"), end, [], [], lost=two, backed=[tip])
+    assert some.endswith("The backup saved earlier today has 1 of them, so those are still graded.")
+
+
+def test_backed_tips_are_lost_games_the_backup_holds_for_every_required_model():
+    state = day_state("2026-12-03", game("1", "2026-12-04T00:30Z", backups=BACKED),
+                      game("2", "2026-12-04T01:00Z", backups=("elo",)),
+                      game("3", "2026-12-04T01:30Z", models=("elo",), backups=("margin",)))
+    to_tip = {"1", "2", "3"}
+    now = at("2026-12-04T02:00Z")
+    assert autorun.lost_tips(state, now, to_tip) == [at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z"),
+                                                     at("2026-12-04T01:30Z")]
+    assert autorun.backed_tips(state, now, to_tip) == [at("2026-12-04T00:30Z"), at("2026-12-04T01:30Z")]
+
+
+# --- reading the database -----------------------------------------------------------------------
+
+def test_read_day_reads_the_backups(slate):
+    with closing(store.connect(slate.database)) as conn:
+        add_backup(conn, "0022600101", "2026-12-03", "elo")
+        add_backup(conn, "0022600101", "2026-12-03", "margin")
+        conn.commit()
+    with closing(autorun.open_db(slate.database)) as conn:
+        state = autorun.read_day(conn, slate, D)
+    assert [sorted(g.backups) for g in state.games] == [["elo", "margin"], []]
+    assert [g.game_id for g in autorun.backup_games(state, at(NOON))] == ["0022600102"]
+
+
+def test_a_database_from_before_the_backup_table_still_reads(check):
+    with closing(sqlite3.connect(check.cfg.database)) as conn:
+        conn.execute(f"DROP TABLE {forecast.BACKUP_TABLE}")
+        add_prediction(conn, "0022600091", "2026-12-02", "margin")
+        conn.commit()
+    with closing(autorun.open_db(check.cfg.database)) as conn:
+        assert all(g.backups == frozenset() for g in autorun.read_day(conn, check.cfg, D).games)
+        log = forecast.prediction_log(conn, "margin")
+        assert list(log["backup"]) == [False]
+        assert forecast.head_to_head(conn, "margin", "margin2")["backup"] is None
+    check.now = at(NOON)
+    assert check.tick() == 0 and check.children[-1].arg("--kind") == "backup"   # the check doesn't skip
+    with closing(store.connect(check.cfg.database)) as conn:   # and a run's store.connect makes the table
+        assert forecast.has_backup_table(conn)
+
+
+def test_backup_runs_count_as_runs_for_pairing():
+    records = [{"event": "start", "run_id": "b", "kind": "backup", "at": "2026-12-03T17:00:00Z"},
+               {"event": "end", "run_id": "b", "kind": "backup", "at": "2026-12-03T17:40:00Z"},
+               {"event": "start", "run_id": "r", "kind": "refresh", "at": "2026-12-03T15:00:00Z"},
+               {"event": "end", "run_id": "r", "kind": "refresh", "at": "2026-12-03T15:02:00Z"}]
+    assert autorun.run_intervals(records) == [(at("2026-12-03T17:00Z"), at("2026-12-03T17:40Z"))]
+
+
+def test_the_dry_run_and_backup_text(slate, monkeypatch):
+    monkeypatch.setattr(autorun, "git_check", lambda root: "")
+    lines = autorun.explain(slate, at(NOON))
+    assert lines[3:6] == [
+        "Backup today: due now",
+        "Decision: backup. 2 open; first tip 7:30 PM ET; backup save 1 of 2; lock runs from 6:30 PM ET (5:30 PM CST).",
+        "A backup save downloads, runs the data checks, fetches the injury report and saves every open game to the "
+        "backup table, which is graded only for a game the lock runs don't save."]
+    state = day_state("2026-12-03", game("1", "2026-12-04T00:30Z"), game("2", "2026-12-04T01:00Z"))
+    text = lambda now, tries=(), s=SETTINGS, st=state: autorun.backup_text(st, list(tries), s, at(now))
+    assert text("2026-12-03T15:00Z") == "backup from 12:00 PM ET (11:00 AM CST)"
+    assert text("2026-12-03T17:05Z", [tried(NOON, "download_failed", "backup")]) == (
+        "backup from 12:10 PM ET; the last try didn't save (stats.nba.com didn't answer, 11:00 AM CST)")
+    assert text(NOON, s=AutoSettings(backup=False)) == "off (auto.backup: false)"
+    assert text("2026-12-03T23:00Z") == "none: the lock runs save from 6:30 PM ET (5:30 PM CST)"
+    held = replace(state, games=tuple(replace(g, backups=frozenset(BACKED)) for g in state.games))
+    saved = replace(tried(NOON, "saved", "backup"), end={"saved": {"elo": 2}})
+    assert text("2026-12-03T18:00Z", [saved], st=held) == "2 of 2 game(s) saved at 11:00 AM CST"
+
+
+# --- the log and the head-to-head ----------------------------------------------------------------
+
+def test_lock_predictions_saves_to_either_table_and_no_other(conn):
+    preds = DEC3_PREDICTIONS()
+    now = at("2026-12-03T17:00Z")
+    assert forecast.lock_predictions(conn, preds, AutoSettings(), now, model="margin", table=forecast.BACKUP_TABLE) == 1
+    assert conn.execute(f"SELECT COUNT(*) FROM {forecast.BACKUP_TABLE}").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0] == 0
+    assert forecast.lock_predictions(conn, preds, AutoSettings(), now, model="margin") == 1   # not blocked
+    with pytest.raises(ValueError, match="not games"):
+        forecast.lock_predictions(conn, preds, AutoSettings(), now, model="margin", table="games")
+
+
+def DEC3_PREDICTIONS():
+    import pandas as pd
+    return pd.DataFrame([{"game_id": "g1", "status": "scheduled", "tip_utc": "2026-12-04T00:30:00Z",
+                          "game_date": "2026-12-03", "home_team_id": 1, "away_team_id": 2, "home_prob": 0.6,
+                          "home_margin": 2.5, "proj_home": None, "proj_away": None, "data_through": "2026-12-02"}])
+
+
+def graded(conn, game_id, day="2026-12-03", home_pts=110, away_pts=100, status="final"):
+    conn.execute("INSERT INTO games (game_id, season, game_date, tip_utc, game_type, status, home_team_id, away_team_id, "
+                 "home_pts, away_pts) VALUES (?, 2026, ?, '2026-12-04T00:30:00Z', 'regular', ?, 1, 2, ?, ?)",
+                 (game_id, day, status, home_pts if status == "final" else None,
+                  away_pts if status == "final" else None))
+
+
+def saved(conn, table, game_id, model, locked, prob):
+    conn.execute(f"INSERT INTO {table} (game_id, model, locked_at_utc, tip_utc, game_date, home_team_id, away_team_id, "
+                 "home_prob, home_margin, settings) VALUES (?, ?, ?, '2026-12-04T00:30:00Z', '2026-12-03', 1, 2, ?, 0.0, "
+                 "'{}')", (game_id, model, locked, prob))
+
+
+def test_the_log_takes_the_regular_save_and_falls_back_to_the_backup(conn):
+    for gid in ("a", "b", "c"):
+        graded(conn, gid)
+    saved(conn, "predictions", "a", "margin", "2026-12-03T23:30:00Z", 0.6)
+    saved(conn, forecast.BACKUP_TABLE, "a", "margin", "2026-12-03T17:00:00Z", 0.9)   # unused: a has a regular save
+    saved(conn, forecast.BACKUP_TABLE, "b", "margin", "2026-12-03T17:00:00Z", 0.3)   # used: the evening save missed b
+    saved(conn, forecast.BACKUP_TABLE, "c", "margin2", "2026-12-03T17:00:00Z", 0.7)  # another model's
+    log = forecast.prediction_log(conn, "margin").sort_values("game_id")
+    assert list(log["game_id"]) == ["a", "b"] and list(log["home_prob"]) == [0.6, 0.3]
+    assert list(log["backup"]) == [False, True] and list(log["hit"]) == [True, False]
+    assert forecast.log_summary(log)["graded"] == 2
+
+
+def test_the_head_to_head_compares_backups_apart_and_never_mixes_them(conn):
+    lock, backup = "predictions", forecast.BACKUP_TABLE
+    evening, later, noon_, noon_late = ("2026-12-03T23:30:00Z", "2026-12-04T01:30:00Z", "2026-12-03T17:00:00Z",
+                                        "2026-12-03T17:40:00Z")
+    for gid in "abcdef":
+        graded(conn, gid, status="scheduled" if gid == "f" else "final")
+    for gid in "abcdef":   # every game has backups from both, a minute apart, except e's (40 minutes)
+        saved(conn, backup, gid, "margin", noon_, 0.6)
+        saved(conn, backup, gid, "margin2", noon_late if gid == "e" else "2026-12-03T17:01:00Z", 0.7)
+    saved(conn, lock, "a", "margin", evening, 0.6)        # a: a regular pair in one run, so it counts as usual
+    saved(conn, lock, "a", "margin2", "2026-12-03T23:31:00Z", 0.65)
+    saved(conn, lock, "b", "margin", evening, 0.6)        # b: margin2 missed the evening: the backup pair
+    saved(conn, lock, "c", "margin", evening, 0.6)        # c: a regular pair two hours apart: the backup pair
+    saved(conn, lock, "c", "margin2", later, 0.6)
+    saved(conn, lock, "d", "margin", evening, 0.6)        # d: margin's regular save never meets margin2's backup
+    conn.execute(f"DELETE FROM {backup} WHERE game_id = 'd' AND model = 'margin'")
+    h2h = forecast.head_to_head(conn, "margin", "margin2")
+    assert (h2h["games"], h2h["apart"], h2h["only_a"], h2h["rule"]["games"]) == (1, 1, 2, 1)
+    b = h2h["backup"]
+    assert (b["games"], b["pending"], b["apart"], b["gone"]) == (2, 1, 1, 0)   # b and c graded, f pending, e apart
+    assert b["b"]["brier"] == pytest.approx(0.09) and b["a"]["brier"] == pytest.approx(0.16)
+    assert forecast.backup_line(h2h) == ("Backup saves (not counted toward the switch rule): margin vs margin2 on 2 "
+                                         "graded games: Brier 0.1600 vs 0.0900 (difference -0.0700 ± 0.0000); 1 more pending; "
+                                         "1 locked in different runs (left out)")
+    runs = [(at("2026-12-03T16:59Z"), at("2026-12-03T17:45Z"))]   # e's two backups in one backup run
+    assert forecast.head_to_head(conn, "margin", "margin2", runs)["backup"]["games"] == 3
+
+
+def test_no_backups_no_backup_line(conn):
+    graded(conn, "a")
+    saved(conn, "predictions", "a", "margin", "2026-12-03T23:30:00Z", 0.6)
+    saved(conn, "predictions", "a", "margin2", "2026-12-03T23:30:30Z", 0.6)
+    h2h = forecast.head_to_head(conn, "margin", "margin2")
+    assert h2h["backup"] is None and forecast.backup_line(h2h) == ""

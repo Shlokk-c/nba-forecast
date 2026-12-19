@@ -21,6 +21,8 @@ auto:
   report_max_age_minutes: 60     # hold off once if the newest injury report is older than this (30-240)
   refresh_hour_et: 10            # a day with nothing to save downloads once, from 10:00 AM ET (6-16)
   notify: true                   # a macOS notification when something needs a look
+  backup: true                   # a backup save each game day, graded only for a game the regular save missed
+  backup_hour_et: 12             # the backup runs from 12:00 PM ET, or 4 hours before an earlier first tip (8-16)
 
 # Elo model (Phase 2). Tuned by `nba tune` on 2005-2018 only, then compared on 2019-2023.
 # Every run is in reports/experiments.csv; docs/walkthroughs/phase-2-elo.md explains the picks.

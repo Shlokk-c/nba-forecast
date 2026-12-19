@@ -119,6 +119,28 @@ CREATE TABLE IF NOT EXISTS predictions (
     settings      TEXT NOT NULL,      -- model settings as JSON, so old rows stay explainable
     PRIMARY KEY (game_id, model)
 );
+
+-- Backup saves: the same forecasts, saved earlier on the game day by the automatic update's
+-- backup run (from 12:00 PM ET), insert only, with the same columns. A backup row is used only
+-- for a game and model with no row in `predictions` (forecast.prediction_log): so a game still
+-- gets graded when the regular save before tip-off never happened (the Mac asleep). Never
+-- copied into `predictions`, and never counted toward the switch rule (forecast.head_to_head).
+CREATE TABLE IF NOT EXISTS backup_predictions (
+    game_id       TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    locked_at_utc TEXT NOT NULL,      -- when it was saved; always before tip_utc
+    tip_utc       TEXT,
+    game_date     TEXT NOT NULL,
+    home_team_id  INTEGER NOT NULL,
+    away_team_id  INTEGER NOT NULL,
+    home_prob     REAL NOT NULL,
+    home_margin   REAL NOT NULL,
+    proj_home     REAL,
+    proj_away     REAL,
+    data_through  TEXT,
+    settings      TEXT NOT NULL,
+    PRIMARY KEY (game_id, model)
+);
 """
 
 

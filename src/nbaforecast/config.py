@@ -105,9 +105,12 @@ class AutoSettings:
     report_max_age_minutes: int = 60   # an injury report older than this isn't current
     refresh_hour_et: int = 10          # an off-day refresh waits until this hour, US Eastern
     notify: bool = True                # macOS notifications when something needs a look
+    backup: bool = True                # a backup save each game day, before the window (autorun.backup_opens_at)
+    backup_hour_et: int = 12           # the backup save waits until this hour, US Eastern (earlier for an early tip)
 
     RANGES = {"lead_minutes": (30, 180), "earliest_hour_et": (5, 12), "tries_per_day": (1, 6),
-              "download_retries": (0, 4), "report_max_age_minutes": (30, 240), "refresh_hour_et": (6, 16)}
+              "download_retries": (0, 4), "report_max_age_minutes": (30, 240), "refresh_hour_et": (6, 16),
+              "backup_hour_et": (8, 16)}
 
     def __post_init__(self):
         for name, (low, high) in self.RANGES.items():

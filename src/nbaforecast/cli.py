@@ -1370,7 +1370,8 @@ def auto_notify_test():
 
 @auto_app.command("attempt", hidden=True)
 def auto_attempt(day: str = typer.Option(..., "--day", help="The Eastern day to save, YYYY-MM-DD."),
-                 kind: str = typer.Option("lock", "--kind", help="lock (download and save) or refresh (download only)."),
+                 kind: str = typer.Option("lock", "--kind", help="lock (download and save), backup (download and "
+                                          "save to the backup table) or refresh (download only)."),
                  last_chance: bool = typer.Option(False, "--last-chance", help="Save even without a current "
                                                   "injury report."),
                  run_id: str = typer.Option(None, "--run-id", help="Set by the check that started this run.")):
@@ -1380,8 +1381,8 @@ def auto_attempt(day: str = typer.Option(..., "--day", help="The Eastern day to 
 
     from nbaforecast import autorun
 
-    if kind not in ("lock", "refresh"):
-        console.print("[red]--kind must be lock or refresh.[/]")
+    if kind not in ("lock", autorun.BACKUP, "refresh"):
+        console.print("[red]--kind must be lock, backup or refresh.[/]")
         raise typer.Exit(2)
     previous = signal.signal(signal.SIGTERM, autorun.stop_on_sigterm)   # stopped: transactions roll back
     try:
