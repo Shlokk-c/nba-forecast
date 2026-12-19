@@ -520,16 +520,19 @@ def warm_up():
     threading.Thread(target=run, daemon=True).start()
 
 
-def _apart_days(conn, model_a: str, model_b: str) -> list[dict]:
-    """The games both models saved, but more than forecast.SAME_RUN_MINUTES apart, which
+def _apart_days(conn, model_a: str, model_b: str, runs=()) -> list[dict]:
+    """The games both models saved, but in different runs (more than forecast.SAME_RUN_MINUTES
+    apart and not inside one of `runs`, the automatic runs' start and end times), which
     forecast.head_to_head leaves out of the comparison (its `apart`), by day and by which model
     saved later, newest day first: {date, games, later, earlier, min_seconds, max_seconds}, the
     seconds being the shortest and the longest wait between the two saves that day.
 
-    The same pairs and the same test as head_to_head, so the games add up to its `apart`.
-    Example: on Dec 13, 2026 margin saved at 19:55:30 UTC and margin2 at 20:37:54, so that
-    day's 4 shared games were left out: {date: 2026-12-13, games: 4, later: margin2,
-    earlier: margin, min_seconds: 2544, max_seconds: 2544} (42 minutes 24 seconds)."""
+    The same pairs and the same test (forecast.same_run) as head_to_head, so the games add up
+    to its `apart`. Example: on Dec 13, 2026 margin saved at 19:55:30 UTC and margin2 at
+    20:37:54; with no runs known, that day's 4 shared games are left out: {date: 2026-12-13,
+    games: 4, later: margin2, earlier: margin, min_seconds: 2544, max_seconds: 2544} (42
+    minutes 24 seconds). With the job's runs.jsonl they're in: both saves fall inside the run
+    from 19:29:12 to 20:37:54."""
     pairs = pd.read_sql_query("""
         SELECT a.game_date, a.locked_at_utc AS locked_a, b.locked_at_utc AS locked_b
         FROM predictions a JOIN predictions b ON b.game_id = a.game_id AND b.model = ?
@@ -540,14 +543,14 @@ def _apart_days(conn, model_a: str, model_b: str) -> list[dict]:
     between = stamp("locked_b") - stamp("locked_a")
     pairs["seconds"] = between.abs().dt.total_seconds().round().astype(int)
     pairs["later"] = [model_b if wait > pd.Timedelta(0) else model_a for wait in between]
-    apart = pairs[between.abs() > pd.Timedelta(minutes=forecast.SAME_RUN_MINUTES)]
+    apart = pairs[~forecast.same_run(stamp("locked_a"), stamp("locked_b"), runs)]
     days = [{"date": day, "games": len(rows), "later": later, "earlier": model_a if later == model_b else model_b,
              "min_seconds": int(rows["seconds"].min()), "max_seconds": int(rows["seconds"].max())}
             for (day, later), rows in apart.groupby(["game_date", "later"])]
     return sorted(days, key=lambda d: d["date"], reverse=True)
 
 
-def _head_to_head(conn, main: str, other: str) -> dict:
+def _head_to_head(conn, main: str, other: str, runs=()) -> dict:
     """forecast.head_to_head as /api/log sends it, with `line` (head_to_head_line, as `nba log`
     prints it), the days it left out (`apart_days`, _apart_days) and `same_run_minutes`. The two
     are read in one read transaction, so a forecast saved in between can't make the days
@@ -556,13 +559,23 @@ def _head_to_head(conn, main: str, other: str) -> dict:
     if began:
         conn.execute("BEGIN")
     try:
-        h2h = forecast.head_to_head(conn, main, other)
-        days = _apart_days(conn, main, other)
+        h2h = forecast.head_to_head(conn, main, other, runs)
+        days = _apart_days(conn, main, other, runs)
     finally:
         if began:
             conn.rollback()   # it only read
     return {**h2h, "line": forecast.head_to_head_line(h2h), "apart_days": days,
             "same_run_minutes": forecast.SAME_RUN_MINUTES}
+
+
+def _run_intervals(cfg) -> list:
+    """The automatic runs' (start, end) times from the job's runs.jsonl, for the head-to-head's
+    same-run test ([] when there's no record, or it can't be read)."""
+    from nbaforecast import autorun, autorun_entry
+    try:
+        return autorun.run_intervals(autorun_entry.read_records(autorun.paths(cfg).runs))
+    except Exception:   # the page must never fail on the job's record
+        return []
 
 
 @app.get("/api/log")
@@ -595,7 +608,7 @@ def log(limit: int = 50):
     other_summary = forecast.log_summary(other_entries) if not other_entries.empty else empty
     return {"model": main, "summary": _clean(summary), "elo_summary": _clean(elo_summary),
             "challenger": {"model": other, "summary": _clean(other_summary)},
-            "head_to_head": _clean(_head_to_head(conn, main, other)),
+            "head_to_head": _clean(_head_to_head(conn, main, other, _run_intervals(cfg))),
             "rows": rows}
 
 

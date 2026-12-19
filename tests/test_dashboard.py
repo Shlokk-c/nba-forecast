@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 from conftest import synthetic_games
 
-from nbaforecast import forecast
+from nbaforecast import autorun, autorun_entry, forecast
 from nbaforecast.config import EloSettings, Margin2Settings, MarginSettings, SimSettings, Splits, load_config
 from nbaforecast.data import store
 from nbaforecast.dashboard import server
@@ -272,6 +272,52 @@ def test_the_head_to_head_names_each_day_it_left_out(fake_db):
     assert sent["apart_days"] == days and sent["line"] == forecast.head_to_head_line(plain) and sent["apart"] == 5
     json.dumps(server.log(), allow_nan=False)
     assert log_state(db) == state   # it only read
+
+
+def test_forecasts_saved_inside_one_automatic_run_are_the_same_run(fake_db):
+    # Dec 13, 2026: the Mac slept inside one run, so margin2 saved 42 minutes after margin. The job's
+    # runs.jsonl says both saves were inside that run (one download, one injury report), so the pair is
+    # compared. A run with no end record (cut off) proves nothing, and with no runs the 15 minutes decide.
+    db = server.load_config().database
+    before = (date.fromisoformat(fake_db) - timedelta(days=1)).isoformat()
+    with closing(sqlite3.connect(db)) as conn, conn:
+        today = [r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE model = 'margin' AND game_date = ? "
+                                            "ORDER BY game_id", (fake_db,))]   # margin saved them at 12:00:00
+        played = [r[0] for r in conn.execute("SELECT game_id FROM games WHERE game_date = ? AND status = 'final' "
+                                             "ORDER BY game_id", (before,))]
+        for gid, clock in zip(today, ("12:42:24", "12:42:24", "12:15:00", "12:15:01", "11:40:00")):
+            save(conn, "margin2", gid, f"{fake_db}T{clock}Z")
+        for gid in played[:3]:
+            save(conn, "margin", gid, f"{before}T12:00:00Z")
+        for gid, clock in zip(played[:3], ("12:00:41", "12:00:41", "15:05:00")):
+            save(conn, "margin2", gid, f"{before}T{clock}Z")
+    runs = autorun.paths(server.load_config()).runs
+    for run_id, start, end in [("a", f"{before}T11:58:00Z", f"{before}T15:05:00Z"),    # all three of the day before
+                               ("b", f"{fake_db}T11:59:00Z", f"{fake_db}T12:43:00Z"),  # all but the 11:40 save
+                               ("c", f"{fake_db}T11:00:00Z", None)]:                   # cut off: no end record
+        autorun_entry.append_record(runs, {"event": "start", "run_id": run_id, "kind": "lock", "at": start})
+        if end:
+            autorun_entry.append_record(runs, {"event": "end", "run_id": run_id, "kind": "lock", "at": end})
+    intervals = autorun.run_intervals(autorun_entry.read_records(runs))
+    assert len(intervals) == 2
+    with closing(store.connect(db)) as conn:
+        alone = forecast.head_to_head(conn, "margin", "margin2")
+        paired = forecast.head_to_head(conn, "margin", "margin2", intervals)
+        h2h = server._head_to_head(conn, "margin", "margin2", intervals)
+    assert (alone["apart"], alone["games"], alone["pending"]) == (5, 2, 1)
+    assert (paired["apart"], paired["games"], paired["pending"]) == (1, 3, 4)   # the 11:40 save is before run b
+    assert h2h["apart_days"] == [{"date": fake_db, "games": 1, "later": "margin", "earlier": "margin2",
+                                  "min_seconds": 1200, "max_seconds": 1200}]
+    assert server.log()["head_to_head"]["apart"] == 1   # the page reads the job's record itself
+
+
+def test_same_run_is_15_minutes_or_one_run():
+    t = lambda clock: pd.Timestamp(f"2026-12-13T{clock}Z")
+    a = pd.Series([t("19:55:30"), t("19:55:30"), t("19:55:30"), t("19:55:30")])
+    b = pd.Series([t("20:10:30"), t("20:10:31"), t("20:37:54"), t("20:40:00")])
+    assert forecast.same_run(a, b).tolist() == [True, False, False, False]
+    run = [(t("19:29:12").to_pydatetime(), t("20:37:54").to_pydatetime())]
+    assert forecast.same_run(a, b, run).tolist() == [True, True, True, False]   # both inside it, ends included
 
 
 def test_a_head_to_head_with_nothing_shared_leaves_out_no_days(fake_db):

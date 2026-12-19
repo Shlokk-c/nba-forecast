@@ -989,7 +989,9 @@ def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
     main, other = cfg.main_model, forecast.challenger_model(cfg)
     has = lambda m: conn.execute("SELECT 1 FROM predictions WHERE model = ? LIMIT 1", (m,)).fetchone() is not None
     if model in (main, other) and main != other and has(main) and has(other):
-        h2h = forecast.head_to_head(conn, main, other)
+        from nbaforecast import autorun, autorun_entry
+        runs = autorun.run_intervals(autorun_entry.read_records(autorun.paths(cfg).runs))
+        h2h = forecast.head_to_head(conn, main, other, runs)
         rule = h2h["rule"]
         if rule["applies"]:   # how far along the switch rule is, as the dashboard says it
             console.print(_shared_so_far(h2h["games"], rule))
@@ -1010,11 +1012,11 @@ def _shared_so_far(games: int, rule: dict) -> str:
 
 def _left_out(h2h: dict) -> str:
     """The shared games not in the head-to-head numbers, spelled out: '; 4 more pending; 1 saved
-    more than 15 minutes apart, so not compared; 2 no longer scheduled' ('' when there are none).
+    in different runs, so not compared; 2 no longer scheduled' ('' when there are none).
     forecast.head_to_head_extras's list, with 'locked in different runs (left out)' said plainly."""
     from nbaforecast import forecast
-    return forecast.head_to_head_extras(h2h).replace(
-        "locked in different runs (left out)", f"saved more than {forecast.SAME_RUN_MINUTES} minutes apart, so not compared")
+    return forecast.head_to_head_extras(h2h).replace("locked in different runs (left out)",
+                                                     "saved in different runs, so not compared")
 
 
 @app.command(rich_help_panel=RESEARCH)

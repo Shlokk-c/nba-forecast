@@ -425,11 +425,12 @@ function waited(seconds, allowed) {
 }
 
 function leftOutDay(d, allowed) {
-  // 'Dec 13: margin2 saved 42 minutes after margin, more than the 15 minutes allowed, so those 4 games are left out.'
+  // 'Dec 12: margin2 saved 3 h 5 min after margin, in another run and more than the 15 minutes allowed, so that game
+  // is left out.'
   const low = waited(d.min_seconds, allowed), high = waited(d.max_seconds, allowed);
   const games = d.games === 1 ? 'that game is' : `those ${d.games} games are`;
   return `${fmtDate(d.date, {month: 'short', day: 'numeric'})}: ${d.later} saved ${low === high ? low : `${low} to ${high}`} `
-    + `after ${d.earlier}, more than the ${allowed} minutes allowed, so ${games} left out.`;
+    + `after ${d.earlier}, in another run and more than the ${allowed} minutes allowed, so ${games} left out.`;
 }
 
 const SHOWN_DAYS = 5;   // left-out days listed one by one; earlier ones are added up in one line
@@ -450,7 +451,7 @@ function headToHead(h) {
   lines.push(`<div>${facts([esc(h.line), ...extras])}</div>`,
              '<div>Brier score: how far each win chance was from the result (1 for a win, 0 for a loss), squared and averaged; '
              + 'lower is better, and a coin flip scores 0.250.</div>');
-  // Each day both models saved, but more than the minutes allowed apart, so maybe from different data: left out.
+  // Each day both models saved, but in different runs, so maybe from different data: left out.
   // The newest SHOWN_DAYS dates are listed, each whole: a date on which each model saved later for some games
   // comes as two entries (server._apart_days), and both are listed, never one above and one in 'Before that'.
   const all = days ?? [], newest = [...new Set(all.map(d => d.date))].slice(0, SHOWN_DAYS);
@@ -459,7 +460,7 @@ function headToHead(h) {
   if (earlier.length) {
     const games = earlier.reduce((sum, d) => sum + d.games, 0), dates = new Set(earlier.map(d => d.date)).size;
     lines.push(`<div>${esc(`Before that: ${games} more ${games === 1 ? 'game' : 'games'} on ${dates} ${dates === 1 ? 'day' : 'days'}, `
-      + `left out because the two models saved them more than ${allowed} minutes apart.`)}</div>`);
+      + `left out because the two models saved them in different runs, more than ${allowed} minutes apart.`)}</div>`);
   }
   if (h.only_a || h.only_b)
     lines.push(`<div>Saved by one model only, so not compared: ${esc(h.only_a)} by ${esc(h.model_a)}, ${esc(h.only_b)} by ${esc(h.model_b)}.</div>`);

@@ -14,8 +14,9 @@ The dashboard row, by state (the colour in brackets), its times in Eastern time 
 
 Each model's saves are counted. elo and the main model must save every game; the challenger
 (margin2) is shown next to them. On Dec 13, 2026 elo and margin saved 6 of 6 at 1:55 PM CST,
-but margin2 saved only 4, at 2:37 PM CST: 2 games had tipped by then, and its 4 came more than
-15 minutes after margin's, so the head-to-head leaves them out. That day reads amber.
+but margin2 saved only 4, at 2:37 PM CST: 2 games had tipped by then. Its 4 came 42 minutes
+after margin's, but in the same run (the Mac slept in it), so the head-to-head compares them.
+That day reads amber.
 
 The job is one per Mac, whichever copy (checkout) of the project installed it. In a copy it
 doesn't run, the status names the copy it runs and says nothing needs doing here. It never
@@ -26,6 +27,8 @@ import plistlib
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+import pandas as pd
 
 from nbaforecast import autorun, autorun_entry, forecast, launchd
 from nbaforecast.config import PROJECT_ROOT, Config
@@ -65,8 +68,9 @@ class Challenger:
     saved_at: datetime | None        # its newest save on D
     lacking: int = 0                 # games elo and the main model saved and it didn't
     tipped: int = 0                  # ...of which had tipped by its newest save
-    apart: int = 0                   # games it and the main model saved more than SAME_RUN_MINUTES apart,
-                                     # which the head-to-head leaves out
+    apart: int = 0                   # games it and the main model saved in different runs (more than
+                                     # SAME_RUN_MINUTES apart, not in one automatic run), which the
+                                     # head-to-head leaves out
     later: bool = True               # it saved those after the main model (the usual way round)
 
     @property
@@ -192,7 +196,7 @@ def read_today(cfg: Config, records: list[dict], now: datetime) -> Today:
               and installed is not None and g.tip > installed]
     tries = autorun.read_tries(records, day)
     saved_at = max((t for model in state.required for t in locks.get(model, {}).values()), default=None)
-    challenger = challenger_on(cfg, state, locks, installed)
+    challenger = challenger_on(cfg, state, locks, installed, autorun.run_intervals(records))
     shown = dict.fromkeys([*state.required, *([challenger.model] if challenger else [])])
     saves = [(m, len(locks.get(m, {})), max(locks.get(m, {}).values(), default=None)) for m in shown]
     return Today(day, state, autorun.open_games(state, now), len(done), len(missed), tries, saved_at,
@@ -220,9 +224,11 @@ def challenger_name(cfg: Config) -> str | None:
     return None if model == forecast.CHALLENGER and not cfg.margin2.enabled else model
 
 
-def challenger_on(cfg: Config, state: autorun.DayState, locks: dict, installed: datetime | None) -> Challenger | None:
+def challenger_on(cfg: Config, state: autorun.DayState, locks: dict, installed: datetime | None,
+                  runs=()) -> Challenger | None:
     """The challenger's saves on D next to elo's and the main model's (None when it's turned off).
-    The 15-minute test is the head-to-head's (forecast.head_to_head), game by game."""
+    The same-run test is the head-to-head's (forecast.same_run), game by game: within 15 minutes,
+    or both inside one of `runs`, the automatic runs' (start, end) times."""
     model = challenger_name(cfg)
     if model is None:
         return None
@@ -232,8 +238,10 @@ def challenger_on(cfg: Config, state: autorun.DayState, locks: dict, installed: 
                and installed is not None and g.tip > installed]
     lacking = [g for g in counted if model not in g.models]
     tipped = [g for g in lacking if newest is not None and g.tip <= newest]
-    gaps = [own[g.game_id] - main[g.game_id] for g in counted if g.game_id in own and g.game_id in main]
-    apart = [gap for gap in gaps if abs(gap) > timedelta(minutes=forecast.SAME_RUN_MINUTES)]
+    pairs = [(main[g.game_id], own[g.game_id]) for g in counted if g.game_id in own and g.game_id in main]
+    same = forecast.same_run(pd.Series([a for a, _ in pairs], dtype="datetime64[ns, UTC]"),
+                             pd.Series([b for _, b in pairs], dtype="datetime64[ns, UTC]"), runs)
+    apart = [b - a for (a, b), together in zip(pairs, same) if not together]
     later = max(apart, key=abs) > timedelta(0) if apart else True
     return Challenger(model, cfg.main_model, len(own), newest, len(lacking), len(tipped), len(apart), later)
 
@@ -305,7 +313,7 @@ def challenger_line(ch: Challenger, games: int) -> str:
     if ch.tipped:
         line += f" ({ch.tipped} tipped before it saved)"
     if ch.apart:
-        when = f"more than {forecast.SAME_RUN_MINUTES} min {'after' if ch.later else 'before'} {ch.main}"
+        when = f"in another run, more than {forecast.SAME_RUN_MINUTES} min {'after' if ch.later else 'before'} {ch.main}"
         if ch.apart == ch.saved:
             line += f", {when}, so {'it is' if ch.apart == 1 else f'those {ch.apart} are'} left out of the head-to-head"
         else:

@@ -833,7 +833,7 @@ def test_the_head_to_head_says_where_the_switch_stands_in_plain_words(drawn):
         '<div class="prog" title="10 of 500 shared games graded"><i style="width:2%"></i></div>'
         '<div>Shared games so far: 10 of the 500 that decide the switch; too early to call.</div>'
         f'<div><span class="facts"><span><span>{DEC_13_LINE}</span></span></span></div>{BRIER}'
-        '<div>Dec 13: margin2 saved 42 minutes after margin, more than the 15 minutes allowed, so those 4 games are '
+        '<div>Dec 13: margin2 saved 42 minutes after margin, in another run and more than the 15 minutes allowed, so those 4 games are '
         'left out.</div>'
         '<div>Saved by one model only, so not compared: 5 by margin, 0 by margin2.</div>'
         '<div class="">Switch rule (decided on the first 500 shared graded games: a lower Brier; main_model is changed '
@@ -849,7 +849,7 @@ def test_the_head_to_head_says_where_the_switch_stands_in_plain_words(drawn):
 def test_each_day_left_out_of_the_head_to_head_says_why(drawn):
     _, page = drawn["head to head, many days"]
     h2h = page["html"]["h2h"]
-    rest = "more than the 15 minutes allowed, so"
+    rest = "in another run and more than the 15 minutes allowed, so"
     for line in (f"Dec 13: margin2 saved 42 minutes after margin, {rest} those 4 games are left out.",
                  f"Dec 12: margin saved 15 min 20 s after margin2, {rest} that game is left out.",
                  f"Dec 10: margin2 saved 42 minutes to 3 h 5 min after margin, {rest} those 3 games are left out.",
@@ -858,8 +858,8 @@ def test_each_day_left_out_of_the_head_to_head_says_why(drawn):
         assert f"<div>{line}</div>" in h2h
     assert h2h.count(rest) == 5   # five days one by one, newest first; the two before them added up
     assert h2h.index("Dec 13:") < h2h.index("Dec 12:") < h2h.index("Dec 8:")
-    assert ("<div>Before that: 5 more games on 2 days, left out because the two models saved them more than 15 "
-            "minutes apart.</div>") in h2h
+    assert ("<div>Before that: 5 more games on 2 days, left out because the two models saved them in different runs, "
+            "more than 15 minutes apart.</div>") in h2h
     assert "locked in different runs" not in h2h
     # A dashboard started before this update sends only the count: shown as `nba log` words it.
     _, page = drawn["head to head, older server"]
@@ -874,12 +874,12 @@ def test_a_day_left_out_both_ways_round_is_listed_whole(drawn):
     # before them: Dec 8 isn't counted again there.
     _, page = drawn["head to head, a day both ways"]
     h2h = page["html"]["h2h"]
-    rest = "more than the 15 minutes allowed, so"
+    rest = "in another run and more than the 15 minutes allowed, so"
     assert page["errors"] == [] and h2h.count(rest) == 6
     assert (f"<div>Dec 8: margin saved 20 minutes after margin2, {rest} those 2 games are left out.</div>"
             f"<div>Dec 8: margin2 saved 1 h after margin, {rest} that game is left out.</div>") in h2h
-    assert ("<div>Before that: 5 more games on 2 days, left out because the two models saved them more than 15 "
-            "minutes apart.</div>") in h2h
+    assert ("<div>Before that: 5 more games on 2 days, left out because the two models saved them in different runs, "
+            "more than 15 minutes apart.</div>") in h2h
 
 
 def test_once_decided_or_after_the_switch_the_head_to_head_says_so(drawn):

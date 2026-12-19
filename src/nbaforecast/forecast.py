@@ -44,7 +44,10 @@ PROVISIONAL = "provisional: margin2's stakes and injury inputs stop before the g
 SWITCH_MIN_SHARED_GAMES = 500
 # Two models' forecasts of a game are compared only when locked in the same run: within this
 # many minutes of each other (margin2 is locked about 30 seconds after elo and margin, once it
-# is built). A forecast locked in a later run may know a newer injury report.
+# is built), or both inside one automatic run's start and end, as the job's runs.jsonl records
+# them. One run downloads once and reads one injury report, and holds the run lock, so nothing
+# else saves in between, however long the Mac sleeps in it (Dec 13, 2026: margin2 42 minutes
+# after margin). A forecast locked in a later run may know a newer injury report.
 SAME_RUN_MINUTES = 15
 
 
@@ -505,16 +508,30 @@ def log_summary(log: pd.DataFrame) -> dict:
     return out
 
 
-def head_to_head(conn, model_a: str, model_b: str) -> dict:
+def same_run(locked_a: pd.Series, locked_b: pd.Series, runs=()) -> pd.Series:
+    """Whether each pair of lock times (UTC) is from the same run: within SAME_RUN_MINUTES of
+    each other, or both inside one of `runs`, the (start, end) times of the automatic runs
+    (autorun.run_intervals). With no runs, the 15 minutes alone, as before runs were known."""
+    same = (locked_b - locked_a).abs() <= pd.Timedelta(minutes=SAME_RUN_MINUTES)
+    for start, end in runs:
+        start, end = pd.Timestamp(start), pd.Timestamp(end)
+        same |= locked_a.between(start, end) & locked_b.between(start, end)
+    return same
+
+
+def head_to_head(conn, model_a: str, model_b: str, runs=()) -> dict:
     """Two models on the games BOTH locked before tip-off, in the same run, that are now final.
 
     model_a is the main model and model_b the one compared with it (the challenger). A game
-    only one of them locked is left out, and so is a game the two locked more than
-    SAME_RUN_MINUTES apart (in different runs, so maybe from different data): the two are
-    scored on the same games, from the same information. Returns
+    only one of them locked is left out, and so is a game the two locked in different runs
+    (maybe from different data): the two are scored on the same games, from the same
+    information. Two lock times are the same run when they're within SAME_RUN_MINUTES of each
+    other or both inside one of `runs`, the automatic runs' (start, end) times (same_run); the
+    callers read those from the job's runs.jsonl. Returns
 
         games            shared games that are graded (final); pending: shared, not final yet
-        apart            games both locked, but in different runs (left out)
+        apart            games both locked, but in different runs (left out): more than
+                         SAME_RUN_MINUTES apart and not inside one automatic run
         gone             shared games no longer on the schedule (cancelled or renumbered)
         only_a, only_b   games locked by only one of the two (finished or not)
         a, b             each model's accuracy, brier, log_loss and spread_mae on the shared
@@ -546,8 +563,7 @@ def head_to_head(conn, model_a: str, model_b: str) -> dict:
                             (first, second)).fetchone()[0]
 
     stamp = lambda column: pd.to_datetime(shared[column], utc=True, format="ISO8601")
-    between = stamp("locked_b") - stamp("locked_a")
-    apart = between.abs() > pd.Timedelta(minutes=SAME_RUN_MINUTES)
+    apart = ~same_run(stamp("locked_a"), stamp("locked_b"), runs)
     same = shared[~apart]
     gone = int(same["stored"].isna().sum())
     done = same[(same["status"] == "final") & same["home_pts"].notna() & same["away_pts"].notna()]

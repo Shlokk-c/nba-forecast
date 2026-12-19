@@ -363,6 +363,19 @@ def read_tries(records: list[dict], day: date) -> list[Try]:
     return tries
 
 
+def run_intervals(records: list[dict]) -> list[tuple[datetime, datetime]]:
+    """Each automatic lock run's (start, end) times, from its start and end records (a run
+    without both, cut off or still going, is left out). forecast.head_to_head counts two
+    forecasts locked inside one of them as the same run, however long the Mac slept in it."""
+    ends = {r.get("run_id"): parse_stamp(r.get("at")) for r in records if r.get("event") == "end"}
+    runs = []
+    for record in records:
+        start, end = parse_stamp(record.get("at")), ends.get(record.get("run_id"))
+        if record.get("event") == "start" and record.get("kind", "lock") == "lock" and start and end and end >= start:
+            runs.append((start, end))
+    return runs
+
+
 def at_hour_et(day: date, hour: int) -> datetime:
     """`hour`:00 Eastern time on `day`, as a UTC time (daylight saving time included)."""
     return datetime(day.year, day.month, day.day, hour, tzinfo=forecast.EASTERN).astimezone(timezone.utc)

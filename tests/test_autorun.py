@@ -1688,8 +1688,8 @@ DEC13_RUN = [{"event": "start", "run_id": "r13", "day": "2026-12-13", "kind": "l
               "saved": {"elo": 6, "margin": 6, "margin2": 4},
               "gaps": {"elo": 0, "margin": 0, "margin2": 0}, "skipped": {}, "report": "2026-12-13T19:15:00Z",
               "report_current": True, "requests": 7, "seconds": 65.5}]
-DEC13_LINE = ("Dec 13: 6 of 6 games saved at 1:55 PM CST; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it "
-              "saved), more than 15 min after margin, so those 4 are left out of the head-to-head")
+# margin2's 4 came 42 minutes after margin's, but inside the run's start and end: the same run, so compared.
+DEC13_LINE = "Dec 13: 6 of 6 games saved at 1:55 PM CST; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it saved)"
 
 
 def save_dec13(cfg, early=("elo", "margin"), late="margin2"):
@@ -1743,9 +1743,9 @@ def status_at(cfg, now, job=JOB_ON):
             autorun_status.today_line(cfg, at(now), job), autorun_status.status_lines(cfg, at(now), job))
 
 
-def test_status_names_the_challenger_games_that_tipped_and_the_saves_left_out_of_the_head_to_head(dec13):
+def test_status_names_the_challenger_games_that_tipped(dec13):
     # 3:00 PM CST on Dec 13. elo and margin saved every game, so nothing is red, but margin2 saved 4 of 6:
-    # 2 games had tipped by 2:37 PM, and its 4 came 42 minutes after margin's (more than the 15 allowed).
+    # 2 games had tipped by 2:37 PM. Its 4 came 42 minutes after margin's, in the same run.
     view, line, today, lines = status_at(dec13, "2026-12-13T21:00Z")
     assert (view.level, view.text) == ("warn", "saved 2:55 PM ET · 6/6 · margin2 4/6")
     assert view.line == DEC13_LINE
@@ -1789,9 +1789,7 @@ def test_after_a_switch_the_challenger_is_margin(cfg, guard_passes):
     switched = save_dec13(replace(cfg, main_model="margin2"), early=("elo", "margin2"), late="margin")
     view, _, _, lines = status_at(switched, "2026-12-13T21:00Z")
     assert (view.level, view.text) == ("warn", "saved 2:55 PM ET · 6/6 · margin 4/6")
-    assert view.line == ("Dec 13: 6 of 6 games saved at 1:55 PM CST; margin saved 4 of 6 at 2:37 PM CST "
-                         "(2 tipped before it saved), more than 15 min after margin2, so those 4 are left out of the "
-                         "head-to-head")
+    assert view.line == "Dec 13: 6 of 6 games saved at 1:55 PM CST; margin saved 4 of 6 at 2:37 PM CST (2 tipped before it saved)"
     assert lines[2] == "  Saved: elo and margin2 6 of 6 at 1:55 PM CST · margin 4 of 6 at 2:37 PM CST"
 
 
@@ -1801,7 +1799,7 @@ def test_after_a_switch_the_challenger_is_margin(cfg, guard_passes):
     # 15 minutes exactly: still compared.
     ("2026-12-03T23:46:00Z", "ok", "saved 6:31 PM ET · 2/2", "Dec 3: 2 of 2 games saved at 5:31 PM CST"),
     ("2026-12-03T23:46:01Z", "warn", "saved 6:31 PM ET · 2/2 · margin2 late",
-     "Dec 3: 2 of 2 games saved at 5:31 PM CST; margin2 saved 2 of 2 at 5:46 PM CST, more than 15 min after margin, "
+     "Dec 3: 2 of 2 games saved at 5:31 PM CST; margin2 saved 2 of 2 at 5:46 PM CST, in another run, more than 15 min after margin, "
      "so those 2 are left out of the head-to-head"),
 ])
 def test_the_challenger_is_short_only_past_the_head_to_heads_15_minutes(margin2_at, level, text, line, slate,
@@ -1999,3 +1997,13 @@ def test_the_auto_block_in_config_yaml_holds_the_defaults(tmp_path):
 def test_a_bad_auto_setting_is_an_error(auto, message, tmp_path):
     with pytest.raises(ValueError, match=message):
         config_with(tmp_path, auto)
+
+
+def test_without_the_runs_record_the_15_minutes_decide(cfg, guard_passes):
+    # The same Dec 13 saves, but no record of the run they were in: 42 minutes apart, so left out, as before.
+    save_dec13(cfg)
+    autorun.paths(cfg).runs.write_text("")
+    autorun_entry.append_record(autorun.paths(cfg).runs, INSTALLED)
+    view = status_at(cfg, "2026-12-13T21:00Z")[0]
+    assert view.line == (f"{DEC13_LINE}, in another run, more than 15 min after margin, so those 4 are left out of the "
+                         "head-to-head")

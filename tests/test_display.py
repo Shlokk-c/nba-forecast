@@ -244,3 +244,29 @@ def test_a_wide_today_is_the_table_it_always_was():
 
 def test_reasons_are_signed_as_the_spread_is():
     assert [cli._signed(p) for p in (7.46, -1.34, 0.0, -12.0)] == ["+7.5", "−1.3", "+0.0", "−12.0"]
+
+
+def test_the_log_pairs_forecasts_saved_inside_one_automatic_run(tmp_path, monkeypatch):
+    # margin2 saved 42 minutes after margin. Alone, that's two runs; inside one automatic run of the
+    # job's runs.jsonl (the Mac slept in it), it's one, and the games are compared.
+    from nbaforecast import autorun_entry
+    db = tmp_path / "nba.sqlite"
+    conn = store.connect(db)
+    games = league_in(conn)
+    forecast.lock_predictions(conn, run_elo(games, SETTINGS).predictions, SETTINGS, now_utc=at("2023-10-28T12:00:00"))
+    with conn:
+        for model, locked in (("margin", "2023-10-28T12:00:00Z"), ("margin2", "2023-10-28T12:42:24Z")):
+            conn.execute("INSERT INTO predictions SELECT game_id, ?, ?, tip_utc, game_date, home_team_id, away_team_id, "
+                         "0.6, 2.5, 112, 109, NULL, '{}' FROM games WHERE game_id IN "
+                         "(SELECT game_id FROM predictions WHERE model = 'elo')", (model, locked))
+    shared = conn.execute("SELECT COUNT(*) FROM predictions WHERE model = 'margin'").fetchone()[0]
+    conn.close()
+    cfg_main = replace(load_config(), database=db, main_model="margin")
+    monkeypatch.setattr(cli, "load_config", lambda: cfg_main)
+    monkeypatch.setattr(cli, "console", Console(width=200))
+    log = lambda: CliRunner().invoke(cli.app, ["log", "--model", "margin"]).output
+    assert f"; {shared} saved in different runs, so not compared" in log()
+    runs = tmp_path / "auto" / "runs.jsonl"
+    autorun_entry.append_record(runs, {"event": "start", "run_id": "a", "kind": "lock", "at": "2023-10-28T11:59:00Z"})
+    autorun_entry.append_record(runs, {"event": "end", "run_id": "a", "kind": "lock", "at": "2023-10-28T12:43:00Z"})
+    assert "different runs" not in log()

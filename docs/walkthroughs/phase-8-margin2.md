@@ -110,7 +110,7 @@ From the published schedule and earlier results only:
   - a challenger chip and status: computing, ready, off or failed
   - a challenger card in Model health, on 2019-20 to 2023-24
   - the head-to-head and switch-rule lines in the prediction log
-    - *Changed in Dec 2026:* the same numbers now come with plain words: a bar toward the 500 shared games, what a Brier score is, each day left out because the two models saved more than 15 minutes apart (with which saved later and by how much), and the games only one model saved.
+    - *Changed in Dec 2026:* the same numbers now come with plain words: a bar toward the 500 shared games, what a Brier score is, each day left out because the two models saved in different runs (with which saved later and by how much), and the games only one model saved.
   - a note that playoff and Cup odds use the margin model, because margin2 has no spread of margins to simulate with
 - **After a manual switch,** the labels follow the roles: margin2 leads and margin becomes the challenger.
 
@@ -121,6 +121,7 @@ Agreed on Nov 29, 2026: margin2 replaces margin as `main_model` once both models
 - **Decided once,** on the first 500 shared graded games in date order. Later games are shown for the end-of-season look but don't change the verdict.
 - **Recomputed each time.** Nothing is stored, so a verdict already shown can still shift if one of the first 500 games leaves the schedule, or an earlier shared game (a postponed one, say) is graded late. A game dated after the 500th never changes it, whenever it's graded.
 - **Same run only:** both forecasts locked within 15 minutes of each other, so neither knew a newer injury report.
+  - *Proposed in Dec 2026 (the owner decides):* also the same run when both lock times fall inside one automatic run's start and end in `data/auto/runs.jsonl`. One run downloads once and reads one injury report, and holds the run lock, so nothing else saves in between, however long the Mac sleeps in it. On the data as of Dec 19, 2026 that adds 16 games (Dec 13 and Dec 18), 35 to 51 shared games.
 - **A game no longer on the schedule doesn't count.**
 - **The switch is a manual edit** of `main_model` in `config.yaml`. Nothing switches automatically.
 

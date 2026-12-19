@@ -113,8 +113,8 @@ def test_the_shared_games_sentence_says_what_the_dashboard_says():
 def test_games_saved_apart_are_spelled_out_and_nothing_else_changes(pending, apart, gone):
     h2h = {"pending": pending, "apart": apart, "gone": gone}
     plain = forecast.head_to_head_extras(h2h).replace("locked in different runs (left out)",
-                                                      "saved more than 15 minutes apart, so not compared")
+                                                      "saved in different runs, so not compared")
     assert cli._left_out(h2h) == plain
-    assert "different runs" not in cli._left_out(h2h)
+    assert "(left out)" not in cli._left_out(h2h)
     if apart:
-        assert f"; {apart} saved more than 15 minutes apart, so not compared" in cli._left_out(h2h)
+        assert f"; {apart} saved in different runs, so not compared" in cli._left_out(h2h)
