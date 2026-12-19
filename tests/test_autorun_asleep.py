@@ -71,12 +71,12 @@ def test_games_that_tip_while_a_run_waits_are_its_gaps_and_its_outcome_says_so(e
     evening.now = at("2026-12-04T01:05Z")
     out = evening.attempt(run_id=RUN_1)
     assert out.outcome == "tipped" and evening.calls == []
-    assert out.detail == ("2 games from 7:30 PM ET tipped before this run could save them; saving starts at "
+    assert out.detail == ("2 games from 7:30 PM ET (6:30 PM CST) tipped before this run could save them; saving starts at "
                           "9:00 PM ET (8:00 PM CST)")
     assert out.gaps == out.tipped == {"elo": 2, "margin": 2, "margin2": 2}
     end = finish(evening, RUN_1, slept=94)
     assert (end["outcome"], end["gaps"], end["slept"]) == ("tipped", out.gaps, 94)
-    assert evening.sent == ["Dec 3: nothing saved: 2 games from 7:30 PM ET tipped before the run could save them (the "
+    assert evening.sent == ["Dec 3: nothing saved: 2 games from 7:30 PM ET (6:30 PM CST) tipped before the run could save them (the "
                             "Mac slept 94 of the run's 95 minutes). Next try 8:00 PM CST. To be sure, run nba update "
                             "before 9:00 PM CST."]
 
@@ -88,11 +88,11 @@ def test_a_run_whose_models_finish_after_the_last_tip_saved_nothing(evening, mon
         conn.commit()
     slow_models(evening, monkeypatch, "2026-12-04T03:05Z")
     out = evening.attempt(run_id=RUN_2)
-    assert (out.outcome, out.detail) == ("tipped", "the 10:00 PM ET game tipped before the models finished; nothing saved")
+    assert (out.outcome, out.detail) == ("tipped", "the game at 10:00 PM ET (9:00 PM CST) tipped before the models finished; nothing saved")
     assert out.saved == {"elo": 0, "margin": 0, "margin2": 0}
     assert out.gaps == out.tipped == {"elo": 1, "margin": 1, "margin2": 1}   # the early games were never this run's
     end = finish(evening, RUN_2, slept=64)
-    assert evening.sent == ["Dec 3: nothing saved: the 10:00 PM ET game tipped before the models finished (the Mac "
+    assert evening.sent == ["Dec 3: nothing saved: the game at 10:00 PM ET (9:00 PM CST) tipped before the models finished (the Mac "
                             "slept 64 of the run's 65 minutes)."]
     assert (end["outcome"], end["slept"]) == ("tipped", 64)
 
@@ -105,7 +105,7 @@ def test_one_missed_notice_a_day_however_many_runs_lose_games(evening, monkeypat
     slow_models(evening, monkeypatch, "2026-12-04T03:05Z")
     evening.attempt(run_id=RUN_2)
     finish(evening, RUN_2, slept=64)
-    assert len(evening.sent) == 1 and evening.sent[0].startswith("Dec 3: nothing saved: 2 games from 7:30 PM ET")
+    assert len(evening.sent) == 1 and evening.sent[0].startswith("Dec 3: nothing saved: 2 games from 7:30 PM ET (6:30 PM CST)")
     p = autorun.paths(evening.cfg)
     assert [r["outcome"] for r in autorun_entry.read_records(p.runs) if r["event"] == "end"] == ["tipped", "tipped"]
 
@@ -120,6 +120,33 @@ def test_a_save_that_lost_a_game_for_every_model_names_them_all(evening, monkeyp
     finish(evening, RUN_1, slept=94)
     assert evening.sent == ["Dec 3 saved, but elo, margin and margin2 missed 2 game(s) (finished after they tipped). "
                             "The Mac slept 94 of the run's 95 minutes."]
+
+
+def test_a_save_that_left_an_open_game_unsaved_is_required_missing_not_tipped(evening, monkeypatch):
+    # The models finish at 8:05 PM ET and save nothing: the 7:30 and 8:00 games tipped, but the
+    # 10:00 PM game was still open, so the models failed on their own, not only because games tipped.
+    evening.report_at = "2026-12-03T23:15:00Z"
+
+    def run_and_lock(conn, cfg, *, lock=True, status=None, day=None):
+        evening.calls.append("models")
+        evening.now = at("2026-12-04T01:05Z")
+        return forecast.Models({name: None for name in ("elo", "margin", "margin2")}), {"elo": 0, "margin": 0, "margin2": 0}
+
+    monkeypatch.setattr(forecast, "run_and_lock", run_and_lock)
+    out = evening.attempt(run_id=RUN_1)
+    assert out.outcome == "saved" and out.tipped == {"elo": 2, "margin": 2, "margin2": 2}
+    end = finish(evening, RUN_1)
+    assert end["outcome"] == "required_missing"
+    assert len(evening.sent) == 1 and evening.sent[0].startswith(
+        "Dec 3: nothing saved: 2 games from 7:30 PM ET (6:30 PM CST) tipped before the models finished "
+        f"({autorun.REASONS['required_missing']}")
+
+
+def test_the_run_length_in_a_notice_is_rounded_not_cut(evening):
+    # Dec 17's first run: 18 min 56 s long, asleep for 18 of them.
+    tries = [Try("r1", "lock", at("2026-12-03T23:30:00Z"), "tipped")]
+    end = {"run_id": "r1", "slept": 18}
+    assert autorun.sleep_text(end, tries, at("2026-12-03T23:48:56Z")) == "the Mac slept 18 of the run's 19 minutes"
 
 
 def test_a_run_started_by_hand_counts_from_its_own_start(evening, monkeypatch):
@@ -140,7 +167,7 @@ def test_a_run_that_crashed_is_counted_by_the_check(evening):
                        {"outcome": "crashed", "detail": "exit code 1", "slept": 14})
     end = [r for r in autorun_entry.read_records(p.runs) if r["event"] == "end"][-1]
     assert end["gaps"] == end["tipped"] == {"elo": 1, "margin": 1, "margin2": 1}
-    assert evening.sent == ["Dec 3: nothing saved: the 7:30 PM ET game tipped before the run could save it (the run "
+    assert evening.sent == ["Dec 3: the game at 7:30 PM ET (6:30 PM CST) tipped before the run could save it (the run "
                             "crashed; the Mac slept 14 of the run's 75 minutes). Next try 6:45 PM CST. To be sure, run "
                             "nba update before 7:00 PM CST."]
 
@@ -215,7 +242,7 @@ def test_the_status_says_a_tipped_try_did_not_save_and_when_the_next_is(evening,
     assert (view.level, view.text) == ("warn", "retrying 9:00 PM ET")
     assert view.line == "Dec 3: the last try didn't save (games tipped before it could save them); next try 8:00 PM CST"
     lines = autorun_status.status_lines(evening.cfg, evening.now, JOB_ON)
-    assert any("lock tipped" in line and "2 games from 7:30 PM ET tipped" in line for line in lines)
+    assert any("lock tipped" in line and "2 games from 7:30 PM ET (6:30 PM CST) tipped" in line for line in lines)
 
 
 def records_for(day, *tries):

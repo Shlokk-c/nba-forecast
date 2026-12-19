@@ -623,6 +623,8 @@ def count_lost(run: Run, result: Outcome) -> Outcome:
     nothing_saved = not any((result.saved or {}).values())
     if not lost or not nothing_saved or result.outcome not in (SAVED, "not_open_yet", "nothing_open"):
         return result
+    if result.outcome == SAVED and any(upcoming.get(m, 0) for m in state.required):
+        return result   # the models also left an open game unsaved: finish_try calls that required_missing
     games = tip_games(lost)
     them = "it" if len(lost) == 1 else "them"
     result.detail = {SAVED: f"{games} tipped before the models finished; nothing saved",
@@ -642,8 +644,9 @@ def lost_tips(state: DayState, now: datetime, to_tip) -> list[datetime]:
 
 
 def tip_games(tips: list[datetime]) -> str:
-    """'the 9:00 PM ET game' or '2 games from 7:00 PM ET', in Eastern time (records and notices)."""
-    return f"the {et(tips[0])} game" if len(tips) == 1 else f"{len(tips)} games from {et(tips[0])}"
+    """'the game at 9:00 PM ET (8:00 PM CST)' or '2 games from 7:00 PM ET (6:00 PM CST)' (records and
+    notices): both zones, like the next try and the run-by-hand time the notices give in this Mac's."""
+    return f"the game at {both(tips[0])}" if len(tips) == 1 else f"{len(tips)} games from {both(tips[0])}"
 
 
 def download_and_save(conn, run: Run) -> Outcome:
@@ -1208,16 +1211,19 @@ def partly_saved_text(cfg: Config, day: date, now: datetime, end: dict, tries: l
 
 def nothing_saved_text(cfg: Config, day: date, now: datetime, end: dict, tries: list[Try], lost: list[datetime],
                        open_tips: list[datetime]) -> str:
-    """'Dec 17: nothing saved: the 9:00 PM ET game tipped before the models finished (the Mac
-    slept 58 of the run's 59 minutes).' Then, with games still open, the next try (not_saved_text's
-    endings). The reason is given when the run failed some other way ('the run took too long')."""
+    """'Dec 17: nothing saved: the game at 9:00 PM ET (8:00 PM CST) tipped before the models finished
+    (the Mac slept 58 of the run's 60 minutes).' Then, with games still open, the next try
+    (not_saved_text's endings). The reason is given when the run failed some other way ('the run
+    crashed'). 'nothing saved' only when the end record says so: a run that crashed or was stopped
+    left no count of what it saved."""
     count = max((end.get("tipped") or {}).values(), default=0)
     games = tip_games(lost) if lost else f"{count} game(s)"
     them = "it" if (len(lost) if lost else count) == 1 else "them"
     when = "before the models finished" if end.get("saved") else f"before the run could save {them}"
     why = [REASONS.get(end["outcome"], end["outcome"])] if end["outcome"] != TIPPED else []
     why += [sleep_text(end, tries, now)] if end.get("slept") else []
-    text = f"{short_date(day)}: nothing saved: {games} tipped {when}" + (f" ({'; '.join(why)})" if why else "") + "."
+    lead = "nothing saved: " if end["outcome"] == TIPPED or "saved" in end else ""
+    text = f"{short_date(day)}: {lead}{games} tipped {when}" + (f" ({'; '.join(why)})" if why else "") + "."
     if open_tips:
         retry = next_try_at(cfg.auto, day, now, tries, open_tips)
         text += next_step(open_tips, retry, too_late(open_tips, retry))
@@ -1225,14 +1231,16 @@ def nothing_saved_text(cfg: Config, day: date, now: datetime, end: dict, tries: 
 
 
 def sleep_text(end: dict, tries: list[Try], now: datetime) -> str:
-    """'the Mac slept 58 of the run's 59 minutes' ('' when the end record says it didn't sleep)."""
+    """'the Mac slept 58 of the run's 60 minutes' ('' when the end record says it didn't sleep). The
+    sleep is rounded down and the run's length to the nearest minute, so a run of 18 min 56 s that
+    slept 18 min 38 s reads '18 of the run's 19 minutes', never '18 of the run's 18'."""
     slept = end.get("slept")
     if not slept:
         return ""
     began = next((t.started for t in tries if t.run_id == end.get("run_id")), None)
     if began is None:
         return f"the Mac slept {slept} minutes of the run"
-    return f"the Mac slept {slept} of the run's {max(slept, minutes(now - began))} minutes"
+    return f"the Mac slept {slept} of the run's {max(slept, round((now - began) / timedelta(minutes=1)))} minutes"
 
 
 def next_try(now: datetime, tries: list[Try]) -> datetime:

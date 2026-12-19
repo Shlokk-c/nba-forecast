@@ -691,7 +691,7 @@ def test_games_that_tip_while_it_downloads_are_not_saved(steps, monkeypatch):
     monkeypatch.setattr(autorun, "run_update", slow_download)
     out = steps.attempt(last_chance=True)
     assert out.outcome == "tipped" and "models" not in steps.calls   # not a quiet 'nothing_open'
-    assert out.detail == "2 games from 7:30 PM ET tipped before this run could save them; nothing left to save"
+    assert out.detail == "2 games from 7:30 PM ET (6:30 PM CST) tipped before this run could save them; nothing left to save"
     assert out.gaps == out.tipped == {"elo": 2, "margin": 2, "margin2": 2}
     assert out.requests == 7   # the 6 downloads and the injury report, counted though nothing was saved
 
