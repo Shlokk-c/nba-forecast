@@ -106,7 +106,7 @@ Today, Sun Dec 13 (ET): 6 game(s) · first tip 3:00 PM ET (2:00 PM CST) · 6 sav
   Tries: 1 of 4 · 1:29 PM CST lock saved (7 requests, 66 s of work over 1 h 8 min: the Mac slept)
 ```
 
-The dashboard row says `saved 2:55 PM ET · 6/6 · margin2 4/6` in amber, and `nba status` and `nba today` say `Dec 13: 6 of 6 games saved at 1:55 PM CST; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it saved), more than 15 min after margin, so those 4 are left out of the head-to-head`. When margin2 saves every game but too late for the head-to-head, the row ends `margin2 late` instead. The `Last game days` line marks such a day too: `Dec 13 6/6 (margin2 4/6)`. With margin2 turned off in `config.yaml`, its saves are neither shown nor counted.
+The dashboard row says `saved 2:55 PM ET · 6/6 · margin2 4/6` in amber, and `nba status` and `nba today` say `Dec 13: 6 of 6 games saved at 1:55 PM CST; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it saved), more than 15 min after margin, so those 4 are left out of the head-to-head`. When margin2 saves every game but too late for the head-to-head, the row ends `margin2 late` instead. The `Last game days` line marks such a day too, and that the Mac slept through it: `Dec 13 6/6 (margin2 4/6, Mac asleep)`. With margin2 turned off in `config.yaml`, its saves are neither shown nor counted.
 
 **Lid opened at 12:20 AM ET on Dec 4.** Dec 3 is over in Eastern time, so D is now Dec 4. Its first tip is 7:00 PM ET, so the checks wait until 6:00 PM ET. Nothing is saved with an overnight injury report.
 
