@@ -123,6 +123,7 @@ Agreed on Nov 29, 2026: margin2 replaces margin as `main_model` once both models
 - **Same run only:** both forecasts locked within 15 minutes of each other, so neither knew a newer injury report.
   - *Changed in Dec 2026:* also the same run when both lock times fall inside one automatic run's start and end in `data/auto/runs.jsonl`. One run downloads once and reads one injury report, and holds the run lock, so nothing else saves in between, however long the Mac sleeps in it. On the data as of Dec 19, 2026 that added 16 games (Dec 13 and Dec 18): 35 shared games became 51. The run records are this Mac's own (git ignores `data/`), so a copy without them pairs by the 15 minutes only.
 - **A game no longer on the schedule doesn't count.**
+- **Regular saves only.** *Changed in Dec 2026:* the automatic update also saves a backup earlier on each game day, graded only for a game whose regular save is missing. Backups never count toward the rule: `nba log` and the dashboard compare backup pairs apart, on a line of their own, and never pair a regular save with a backup.
 - **The switch is a manual edit** of `main_model` in `config.yaml`. Nothing switches automatically.
 
 ## Costs
