@@ -270,3 +270,80 @@ def test_the_log_pairs_forecasts_saved_inside_one_automatic_run(tmp_path, monkey
     autorun_entry.append_record(runs, {"event": "start", "run_id": "a", "kind": "lock", "at": "2023-10-28T11:59:00Z"})
     autorun_entry.append_record(runs, {"event": "end", "run_id": "a", "kind": "lock", "at": "2023-10-28T12:43:00Z"})
     assert "different runs" not in log()
+
+
+# --- a game the regular save missed, graded on the automatic update's backup save --------------------
+
+def saved_copy(conn, table, model, locked, prob, game_id):
+    """A made-up forecast of `model` for this stored game, saved to `table` at `locked` (UTC)."""
+    conn.execute(f"INSERT INTO {table} SELECT game_id, ?, ?, tip_utc, game_date, home_team_id, away_team_id, ?, 2.5, "
+                 "112, 109, NULL, '{}' FROM games WHERE game_id = ?", (model, locked, prob, game_id))
+
+
+def test_the_log_marks_a_game_graded_on_its_backup_and_compares_the_backups_apart(tmp_path, monkeypatch):
+    # Oct 28, 2023: margin and margin2 saved a backup of the day's 3 games at noon ET. The regular save came for
+    # the first two (margin2's for the first only). The third is graded on margin's backup; the games the regular
+    # saves don't pair are compared on their backups, on a line of their own, outside the switch rule.
+    db = tmp_path / "nba.sqlite"
+    conn = store.connect(db)
+    games = league_in(conn)
+    forecast.lock_predictions(conn, run_elo(games, SETTINGS).predictions, SETTINGS, now_utc=at("2023-10-28T12:00:00"))
+    ids = [r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE model = 'elo' ORDER BY game_id")]
+    with conn:
+        for gid in ids:
+            saved_copy(conn, forecast.BACKUP_TABLE, "margin", "2023-10-28T16:00:00Z", 0.6, gid)
+            saved_copy(conn, forecast.BACKUP_TABLE, "margin2", "2023-10-28T16:00:30Z", 0.7, gid)
+        for gid in ids[:2]:
+            saved_copy(conn, "predictions", "margin", "2023-10-28T22:30:00Z", 0.55, gid)
+        saved_copy(conn, "predictions", "margin2", "2023-10-28T22:30:30Z", 0.65, ids[0])
+        conn.execute("UPDATE games SET status = 'final', home_pts = 110, away_pts = 100 WHERE game_id = ?", (ids[2],))
+    conn.close()
+    lines = cli_on(db, monkeypatch, "log", "--model", "margin").splitlines()
+    rows = [line for line in lines if line.startswith("│")]
+    assert len(rows) == 3 and sum("(backup)" in row for row in rows) == 1
+    assert next(row for row in rows if "100–110" in row).rstrip().endswith(" hit (backup) │")
+    assert ("(backup): the game has no regular save from before tip-off, so the backup saved earlier that day is "
+            "graded.") in lines
+    main = next(i for i, line in enumerate(lines) if line.startswith("margin vs margin2 on 0 games"))
+    assert lines[main + 1] == ("Backup saves (not counted toward the switch rule): margin vs margin2 on 1 graded "
+                               "game: Brier 0.1600 vs 0.0900 (difference -0.0700); 1 more pending")
+    assert lines[main + 2].startswith("Switch rule") and "not yet: 0 of 500 shared games" in lines[main + 2]
+
+
+def test_today_grades_a_game_the_regular_save_missed_on_its_backup(tmp_path, monkeypatch):
+    # The last played day: one game has margin's regular save (its backup goes unused), another only the backup,
+    # saved at 12:05 PM ET with the other team picked. That one is graded on the backup, and says so.
+    db = tmp_path / "nba.sqlite"
+    cfg, first_unplayed = fake_league(db)
+    conn = store.connect(db)
+    newest = forecast.run_models(conn, cfg, include_margin2=False)["margin"].predictions
+    played = newest[newest["status"] == "final"]
+    day = played["game_date"].max()
+    regular, backed = played[played["game_date"] == day].iloc[:2].itertuples()
+    abbr = lambda tid: f"T{tid % 100}"
+    prob, margin = SAVED_ROAD_PICK if backed.home_prob >= 0.5 else SAVED_HOME_PICK   # the newest pick's other team
+    row = "INSERT INTO {} VALUES (?, 'margin', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, '{{}}')"
+    for table, g, p, m in (("predictions", regular, regular.home_prob, regular.home_margin),
+                           (forecast.BACKUP_TABLE, regular, 0.5, 0.0), (forecast.BACKUP_TABLE, backed, prob, margin)):
+        conn.execute(row.format(table), (g.game_id, f"{day}T17:05:00Z", g.tip_utc, day, int(g.home_team_id),
+                                         int(g.away_team_id), p, m, g.data_through))
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(forecast, "utc_now", lambda: datetime.fromisoformat(f"{first_unplayed}T12:00:00+00:00"))
+    monkeypatch.setattr(cli, "load_config", lambda: cfg)
+    monkeypatch.setattr(cli, "console", Console(width=250))
+    out = CliRunner().invoke(cli.app, ["today", "--date", day])
+    assert out.exit_code == 0, out.output
+    output = out.output.splitlines()
+    cells = lambda g: next(line for line in output if f"│ {abbr(g.away_team_id)} @ {abbr(g.home_team_id)} " in line)
+    won = (prob >= 0.5) == (backed.home_pts > backed.away_pts)
+    assert cells(backed).rstrip().endswith(f" {'hit' if won else 'miss'} (backup) │")
+    assert "(backup)" not in cells(regular) and cells(regular).rstrip().endswith(("hit │", "miss │"))
+    team = abbr(backed.home_team_id) if prob >= 0.5 else abbr(backed.away_team_id)
+    pick = f"{team} {max(prob, 1 - prob):.0%} · {team} −{abs(margin):.1f}"
+    assert (f"  {abbr(backed.away_team_id)} @ {abbr(backed.home_team_id)}: backup saved before tip-off, 12:05 PM ET: "
+            f"{pick} · the numbers above are the latest forecast") in output
+    said = " ".join(out.output.split())
+    assert ("Finished games are graded on the forecast saved before tip-off; (backup) marks one the regular save "
+            "missed, graded on the backup saved earlier that day.") in said
+    assert any(line.startswith("Locked for ") and "margin 1/5 (backup 1)" in line for line in output)

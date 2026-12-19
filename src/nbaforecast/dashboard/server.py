@@ -8,17 +8,20 @@ nothing is reachable from outside this Mac.
                      the challenger's state (read from the cache, never waiting for it), and the
                      automatic update's state (autorun_status.summary; it never calls launchctl)
     /api/tonight     today's games (or the next day with games) with the main model's forecasts and reasons,
-                     and the forecast it saved before tip-off for each game (locked_pick, null if none)
+                     and the forecast it saved before tip-off for each game (locked_pick, null if none; the
+                     automatic update's backup save, with backup true, for a game the regular save missed)
     /api/challenger  the challenger's forecasts for one day: margin2 (margin if main_model is margin2),
-                     with its own saved forecasts (locked_pick).
+                     with its own saved forecasts (locked_pick, the backup's as on /api/tonight).
                      margin2 is computed apart, about a minute the first time, so nothing else waits for it.
                      margin2's forecasts of a day after the next game day are flagged provisional (both
                      endpoints, whichever role margin2 has)
     /api/health      validation backtest: scores, calibration, rolling Brier (model vs Elo vs home), the
                      main model's by default; ?model=margin or ?model=margin2 for either (margin2's is
                      computed apart too)
-    /api/log         the prediction log and its record, the challenger's record, and the head-to-head,
-                     with the days it left out (both models saved, but in different runs)
+    /api/log         the prediction log and its record (a game the regular save missed is graded on its
+                     backup save, marked backup), the challenger's record, and the head-to-head, with the
+                     days it left out (both models saved, but in different runs) and the backup saves'
+                     own line (backup_line), which never counts toward the switch rule
     /api/playoffs    each team's odds to make the playoffs, reach each round, and win the title (margin model)
     /api/cup         NBA Cup group standings, the knockout field, each team's odds (margin model), and the
                      knockout games on the schedule with their scores once played. Once a knockout game is
@@ -249,12 +252,18 @@ def _slate_date(predictions: pd.DataFrame, date: str | None):
 
 def _saved_picks(conn, day: str | None, model: str) -> dict[str, dict]:
     """`model`'s forecasts saved before tip-off for `day`'s games, by game id: {home_prob,
-    home_margin, locked_at_utc}, rounded like the newest numbers the cards show. It only reads
-    the prediction log: the cards grade a finished game on this pick, not on the newest one."""
-    rows = conn.execute("SELECT game_id, home_prob, home_margin, locked_at_utc FROM predictions "
-                        "WHERE game_date = ? AND model = ?", (day, model))
-    return {game_id: {"home_prob": round(prob, 4), "home_margin": round(margin, 1), "locked_at_utc": at}
-            for game_id, prob, margin, at in rows}
+    home_margin, locked_at_utc, backup}, rounded like the newest numbers the cards show. It only
+    reads: the prediction log, and for a game with no regular save the automatic update's backup
+    save of that day (forecast.BACKUP_TABLE, backup true), as forecast.prediction_log grades them.
+    The cards grade a finished game on this pick, not on the newest one."""
+    picks = {}
+    tables = [forecast.LOG_TABLE] + ([forecast.BACKUP_TABLE] if forecast.has_backup_table(conn) else [])
+    for table in tables:
+        for game_id, prob, margin, at in conn.execute(f"SELECT game_id, home_prob, home_margin, locked_at_utc "
+                                                      f"FROM {table} WHERE game_date = ? AND model = ?", (day, model)):
+            picks.setdefault(game_id, {"home_prob": round(prob, 4), "home_margin": round(margin, 1),
+                                       "locked_at_utc": at, "backup": table == forecast.BACKUP_TABLE})
+    return picks
 
 
 def _out(fc, g, side: str) -> list[dict]:
@@ -552,9 +561,10 @@ def _apart_days(conn, model_a: str, model_b: str, runs=()) -> list[dict]:
 
 def _head_to_head(conn, main: str, other: str, runs=()) -> dict:
     """forecast.head_to_head as /api/log sends it, with `line` (head_to_head_line, as `nba log`
-    prints it), the days it left out (`apart_days`, _apart_days) and `same_run_minutes`. The two
-    are read in one read transaction, so a forecast saved in between can't make the days
-    disagree with the count."""
+    prints it), `backup_line` (backup_line: the games the regular saves don't pair, compared on
+    their backup saves, never part of the switch rule; '' when there are none), the days it left
+    out (`apart_days`, _apart_days) and `same_run_minutes`. The two are read in one read
+    transaction, so a forecast saved in between can't make the days disagree with the count."""
     began = not conn.in_transaction
     if began:
         conn.execute("BEGIN")
@@ -564,8 +574,8 @@ def _head_to_head(conn, main: str, other: str, runs=()) -> dict:
     finally:
         if began:
             conn.rollback()   # it only read
-    return {**h2h, "line": forecast.head_to_head_line(h2h), "apart_days": days,
-            "same_run_minutes": forecast.SAME_RUN_MINUTES}
+    return {**h2h, "line": forecast.head_to_head_line(h2h), "backup_line": forecast.backup_line(h2h),
+            "apart_days": days, "same_run_minutes": forecast.SAME_RUN_MINUTES}
 
 
 def _run_intervals(cfg) -> list:
@@ -601,6 +611,8 @@ def log(limit: int = 50):
             "challenger_prob": None if theirs is None else round(theirs if home_fav else 1 - theirs, 4),
             "status": e.status, "home_pts": _int(e.home_pts), "away_pts": _int(e.away_pts),
             "hit": None if pd.isna(e.hit) else bool(e.hit), "locked_at": e.locked_at_utc,
+            # no regular save of this game: graded on the automatic update's backup from earlier that day
+            "backup": bool(e.backup),
         })
     empty = {"locked": 0, "graded": 0, "hits": 0, "misses": 0}
     summary = forecast.log_summary(entries) if not entries.empty else empty

@@ -159,6 +159,8 @@ function pickText(p, home, away) {
 
 // The forecast this model saved before tip-off (the server's locked_pick), or null if it saved none.
 // A server started before locked_pick existed sends only `locked`: the numbers shown count as the saved ones.
+// A saved pick with `backup` true is the automatic update's backup save, graded because the regular save
+// missed the game (a server started before backups never sends one).
 const savedPick = g => g.locked_pick !== undefined ? g.locked_pick
   : g.locked ? {home_prob: g.home_prob, home_margin: g.home_margin, locked_at_utc: null} : null;
 
@@ -167,7 +169,7 @@ function lockFoot(game, shown, saved, model) {
   // saved before tip-off (with its numbers when they differ from the ones drawn above), then, once the game
   // is final, the saved forecast's grade. On the card that line starts with the score, and says "(not locked)"
   // without a saved forecast; the fold-out's names the model instead and doesn't repeat the score.
-  // `game` has the teams, status and score.
+  // `game` has the teams, status and score. A backup reads "● backup saved before tip-off, 12:01 PM ET".
   const lines = [];
   if (saved) {
     const then = pickText(saved, game.home, game.away);
@@ -175,7 +177,8 @@ function lockFoot(game, shown, saved, model) {
     // The saved pick never breaks across two lines on a phone; the note after it is in brackets, so no '·' can end a line.
     const newer = then !== pickText(shown, game.home, game.away)
       ? `: <span class="pick">${esc(then)}</span> (the numbers above are the latest forecast)` : '';
-    lines.push(`<span class="lock">● ${model ? esc(model) + ' ' : ''}locked before tip-off${esc(when)}${newer}</span>`);
+    const what = saved.backup ? 'backup saved before tip-off' : 'locked before tip-off';
+    lines.push(`<span class="lock">● ${model ? esc(model) + ' ' : ''}${what}${esc(when)}${newer}</span>`);
   }
   if (game.status === 'final') {
     const grade = !saved ? `<span class="unlocked">${model ? esc(model) + ' saved no forecast' : '(not locked)'}</span>`
@@ -290,7 +293,7 @@ function fillChallenger(c) {
     const saved = savedPick(g);   // the challenger's own forecast saved before tip-off
     // Kept on one line (style.css), so a '·' never ends the fold-out's first line.
     d.querySelector('.chs').textContent = `${fav.abbr} ${best}% · ${minus(g.home_margin)}`
-      + (saved ? ' · locked' : '') + (c.provisional ? ' · provisional' : '');
+      + (saved ? (saved.backup ? ' · backup' : ' · locked') : '') + (c.provisional ? ' · provisional' : '');
     const lists = injuryLine(main, g.out_away, g.out_home, c.out_label || 'out', false);
     // margin2's forecasts of a day after the next game day move as the days before it are played.
     const provisional = c.provisional ? `<div class="note">${esc(c.provisional_note)}</div>` : '';
@@ -448,8 +451,11 @@ function headToHead(h) {
   }
   const extras = [h.pending ? `${h.pending} more pending` : '', h.apart && !days ? `${h.apart} locked in different runs (left out)` : '',
                   h.gone ? `${h.gone} no longer scheduled` : ''].map(esc);
-  lines.push(`<div>${facts([esc(h.line), ...extras])}</div>`,
-             '<div>Brier score: how far each win chance was from the result (1 for a win, 0 for a loss), squared and averaged; '
+  lines.push(`<div>${facts([esc(h.line), ...extras])}</div>`);
+  // The games the regular saves don't pair, compared on the automatic update's backup saves: shown apart, never
+  // part of the switch rule (a server started before backups sends no backup_line).
+  if (h.backup_line) lines.push(`<div>${esc(h.backup_line)}</div>`);
+  lines.push('<div>Brier score: how far each win chance was from the result (1 for a win, 0 for a loss), squared and averaged; '
              + 'lower is better, and a coin flip scores 0.250.</div>');
   // Each day both models saved, but in different runs, so maybe from different data: left out.
   // The newest SHOWN_DAYS dates are listed, each whole: a date on which each model saved later for some games
@@ -469,6 +475,9 @@ function headToHead(h) {
   return lines.join('');
 }
 
+// The hover text of the log's "backup" tag, in `nba log`'s words.
+const BACKUP_NOTE = 'the game has no regular save from before tip-off, so the backup saved earlier that day is graded';
+
 function renderLog(log) {
   const rows = log.rows || [];
   const other = log.challenger?.model ?? 'margin2';
@@ -483,8 +492,10 @@ function renderLog(log) {
   $('logrows').innerHTML = rows.map(r => {
     const final = r.status === 'final' ? `${esc(r.away)} ${r.away_pts}–${r.home_pts} ${esc(r.home)}` : '—';
     const res = r.hit == null ? '<span style="color:var(--faint)">pending</span>' : (r.hit ? '<span class="res-w">✓ hit</span>' : '<span class="res-l">✗ miss</span>');
+    // No regular save of this game: it's graded on the automatic update's backup from earlier that day.
+    const backup = r.backup ? ` <span class="tag" title="${esc(BACKUP_NOTE)}">backup</span>` : '';
     return `<tr><td>${fmtDate(r.date, {month: 'short', day: 'numeric'})}</td><td class="t">${esc(r.away)} @ ${esc(r.home)}</td>
-      <td>${esc(r.pick)}</td><td>${pct(r.prob)}</td><td>${pct(r.challenger_prob)}</td><td>${minus(r.spread)}</td><td>${final}</td><td>${res}</td></tr>`;
+      <td>${esc(r.pick)}</td><td>${pct(r.prob)}</td><td>${pct(r.challenger_prob)}</td><td>${minus(r.spread)}</td><td>${final}</td><td>${res}${backup}</td></tr>`;
   }).join('');
   // Each model's record on its own line: 'margin: 19 saved · 13 graded · accuracy 76.9% · Brier 0.256'.
   const record = (name, x) => facts([`${esc(name)}: ${esc(x.locked)} saved`, `${esc(x.graded)} graded`,

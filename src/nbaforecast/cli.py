@@ -735,10 +735,9 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
     same_pick = lambda p, home_fav: "—" if p != p else f"{(p if home_fav else 1 - p):.0%}"
     # The forecasts this model saved before tip-off: a finished game is graded on its saved pick, not on
     # the newest one shown in the table (they can differ after newer data or a model change). Read only.
-    saved_picks = {game_id: (prob, margin, at) for game_id, prob, margin, at in conn.execute(
-        "SELECT game_id, home_prob, home_margin, locked_at_utc FROM predictions WHERE game_date = ? AND model = ?",
-        (target, fc.model))}
+    saved_picks = _saved_picks(conn, target, fc.model)
     changed = []   # games whose saved forecast reads differently from the table
+    on_backup = False   # a finished game graded on the backup save
     when = datetime.fromisoformat(target).strftime("%A, %b %-d")
     title = f"{when} · {len(games_today)} games · {fc.model} model · results through {fc.last_result_date}"
     cols = ["Tip (ET)", "Matchup", "Win prob", "Elo"] + ([rival] if other is not None else []) \
@@ -761,11 +760,13 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
         if pick_saved is not None:
             then = _pick_text(pick_saved[0], pick_saved[1], home, away)
             if then != _pick_text(g.home_prob, g.home_margin, home, away):
-                changed.append(f"  {away}{sep}{home}: locked before tip-off, {_eastern_clock(pick_saved[2])} ET: "
+                what = "backup saved before tip-off" if pick_saved[3] else "locked before tip-off"
+                changed.append(f"  {away}{sep}{home}: {what}, {_eastern_clock(pick_saved[2])} ET: "
                                f"{then} · the numbers above are the latest forecast")
         result = ""
         if g.status == "final":
             result = f"{int(g.away_pts)}–{int(g.home_pts)} " + _grade(pick_saved, g.home_pts > g.away_pts)
+            on_backup = on_backup or (pick_saved is not None and pick_saved[3])
         rows.append(dict(zip(cols, [tip, f"{away}{sep}{home}{tag}", f"{pick} {prob:.0%}", *cells,
                                     f"{pick} −{abs(g.home_margin):.1f}", proj, why, result]),
                          game=f"{away}{sep}{home}", tag=tag))
@@ -782,7 +783,9 @@ def today(day: str = typer.Option(None, "--date", help="YYYY-MM-DD (default: tod
                  "injuries reason.")
     else:
         lists = "Missing players show the points they cost."
-    graded = (" Finished games are graded on the forecast saved before tip-off."
+    graded = (" Finished games are graded on the forecast saved before tip-off"
+              + ("; (backup) marks one the regular save missed, graded on the backup saved earlier that day"
+                 if on_backup else "") + "."
               if (games_today["status"] == "final").any() else "")
     console.print(f"Home court is worth {fc.home_court_points:.1f} points right now. Projected scores are away–home. "
                   f"{columns} {lists}{graded}")
@@ -911,7 +914,9 @@ def _locked(conn, target: str, names) -> str:
     """How many of `target`'s games each model has a saved forecast for: 'Locked for Dec 13:
     elo 6/6 · margin 6/6 · margin2 4/6', so a model that saved fewer games shows. Games are
     matched by id, as the automatic update counts them (a game moved to `target` after it was
-    saved counts). The year is added when it isn't this one's; '' when no game is on that day."""
+    saved counts). A model's games with only a backup save (the automatic update's, earlier that
+    day) follow its count: 'elo 0/3 (backup 3)'. The year is added when it isn't this one's; ''
+    when no game is on that day."""
     from nbaforecast import autorun, forecast
 
     day = date.fromisoformat(target)
@@ -920,8 +925,14 @@ def _locked(conn, target: str, names) -> str:
         return ""
     counts = dict(conn.execute("SELECT p.model, COUNT(DISTINCT p.game_id) FROM predictions p JOIN games g "
                                "ON g.game_id = p.game_id WHERE g.game_date = ? GROUP BY p.model", (target,)))
+    backups = dict(conn.execute(
+        f"SELECT b.model, COUNT(DISTINCT b.game_id) FROM {forecast.BACKUP_TABLE} b JOIN games g "
+        "ON g.game_id = b.game_id WHERE g.game_date = ? AND NOT EXISTS (SELECT 1 FROM predictions p "
+        "WHERE p.game_id = b.game_id AND p.model = b.model) GROUP BY b.model", (target,))) \
+        if forecast.has_backup_table(conn) else {}
     year = "" if day.year == forecast.eastern_today().year else f", {day.year}"
-    shown = " · ".join(f"{name} {counts.get(name, 0)}/{games}" for name in dict.fromkeys(names))
+    shown = " · ".join(f"{name} {counts.get(name, 0)}/{games}"
+                       + (f" (backup {backups[name]})" if backups.get(name) else "") for name in dict.fromkeys(names))
     return f"Locked for {autorun.short_date(day)}{year}: {shown}"
 
 
@@ -937,12 +948,30 @@ def _pick_text(home_prob: float, home_margin: float, home: str, away: str) -> st
     return f"{pick} {prob:.0%} · {pick} −{abs(home_margin):.1f}"
 
 
+def _saved_picks(conn, day: str, model: str) -> dict[str, tuple]:
+    """`model`'s forecasts saved before tip-off for `day`'s games, by game id: (home_prob,
+    home_margin, locked_at_utc, backup). The regular save's when there is one, otherwise the
+    automatic update's backup save of that day (backup True), as forecast.prediction_log grades
+    them. A database without the backup table has no backups. Read only."""
+    from nbaforecast import forecast
+
+    picks = {}
+    tables = [forecast.LOG_TABLE] + ([forecast.BACKUP_TABLE] if forecast.has_backup_table(conn) else [])
+    for table in tables:
+        for game_id, prob, margin, at in conn.execute(f"SELECT game_id, home_prob, home_margin, locked_at_utc "
+                                                      f"FROM {table} WHERE game_date = ? AND model = ?", (day, model)):
+            picks.setdefault(game_id, (prob, margin, at, table == forecast.BACKUP_TABLE))
+    return picks
+
+
 def _grade(saved: tuple | None, home_won: bool) -> str:
     """A finished game's grade in `nba today`: the forecast saved before tip-off, hit or miss (as
-    `nba log` grades it), or '(not locked)' when none was saved, with nothing to grade."""
+    `nba log` grades it), marked '(backup)' when it's the backup save's (the regular save missed
+    the game), or '(not locked)' when none was saved, with nothing to grade."""
     if saved is None:
         return "[dim](not locked)[/]"
-    return "[green]hit[/]" if (saved[0] >= 0.5) == home_won else "[red]miss[/]"
+    grade = "[green]hit[/]" if (saved[0] >= 0.5) == home_won else "[red]miss[/]"
+    return grade + (" [dim](backup)[/]" if len(saved) > 3 and saved[3] else "")
 
 
 def _print_today_line(cfg) -> None:
@@ -973,16 +1002,22 @@ def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
     table = Table(title=f"Prediction log ({model}): {s['hits']}–{s['misses']} on {s['graded']} graded ({s['locked']} saved)")
     for col in ["Date", "Matchup", "Pick", "Prob", "Spread", "Final", "Result"]:
         table.add_column(col, justify="left" if col == "Matchup" else "right", no_wrap=True)
-    for e in entries.head(last).itertuples():
+    shown = entries.head(last)
+    for e in shown.itertuples():
         home_fav = e.home_prob >= 0.5
         pick = abbr(e.home_team_id) if home_fav else abbr(e.away_team_id)
         final, result = "—", "pending"
         if e.status == "final":
             final = f"{int(e.away_pts)}–{int(e.home_pts)}"   # whole points: a pending game makes the column decimal
             result = "[green]hit[/]" if e.hit else "[red]miss[/]"
+        if e.backup:   # no regular save of this game: the automatic update's backup from earlier that day
+            result += " [dim](backup)[/]"
         table.add_row(e.game_date, f"{abbr(e.away_team_id)} @ {abbr(e.home_team_id)}", pick,
                       f"{max(e.home_prob, 1 - e.home_prob):.0%}", f"−{abs(e.home_margin):.1f}", final, result)
     console.print(table)
+    if shown["backup"].any():
+        _say("(backup): the game has no regular save from before tip-off, so the backup saved earlier that day "
+             "is graded.")
     if s["graded"]:
         console.print(f"Accuracy {s['accuracy']:.1%} · Brier {s['brier']:.3f} · spread error {s['spread_mae']:.1f} pts")
     # The main model against the challenger, on the games both locked: the switch rule's numbers.
@@ -996,6 +1031,9 @@ def log(last: int = typer.Option(20, help="How many recent forecasts to list."),
         if rule["applies"]:   # how far along the switch rule is, as the dashboard says it
             console.print(_shared_so_far(h2h["games"], rule))
         console.print(forecast.head_to_head_line(h2h) + _left_out(h2h))
+        backup = forecast.backup_line(h2h)   # the games the regular saves don't pair, on their backups
+        if backup:
+            console.print(_plainly(backup))
         about = (f" ({other} becomes main_model only by hand, decided on the first {rule['min_games']} shared graded "
                  f"games: a lower Brier on them)") if rule["applies"] else ""
         console.print(f"Switch rule{about}: {rule['verdict']}")
@@ -1015,8 +1053,13 @@ def _left_out(h2h: dict) -> str:
     in different runs, so not compared; 2 no longer scheduled' ('' when there are none).
     forecast.head_to_head_extras's list, with 'locked in different runs (left out)' said plainly."""
     from nbaforecast import forecast
-    return forecast.head_to_head_extras(h2h).replace("locked in different runs (left out)",
-                                                     "saved in different runs, so not compared")
+    return _plainly(forecast.head_to_head_extras(h2h))
+
+
+def _plainly(text: str) -> str:
+    """forecast's 'locked in different runs (left out)' as `nba log` says it: 'saved in different
+    runs, so not compared' (the head-to-head line's and the backup line's)."""
+    return text.replace("locked in different runs (left out)", "saved in different runs, so not compared")
 
 
 @app.command(rich_help_panel=RESEARCH)

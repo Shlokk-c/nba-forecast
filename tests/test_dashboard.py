@@ -137,12 +137,14 @@ def log_state(db) -> tuple[int, str]:
     return len(rows), hashlib.sha256(repr(rows).encode()).hexdigest()
 
 
-def saved_rows(db, model: str) -> dict:
-    """`model`'s saved forecasts as the endpoints should send them, rounded like the newest numbers."""
+def saved_rows(db, model: str, table: str = "predictions") -> dict:
+    """`model`'s saved forecasts as the endpoints should send them, rounded like the newest numbers:
+    the regular saves (the prediction log), or the backup saves (forecast.BACKUP_TABLE)."""
     with closing(sqlite3.connect(db)) as conn:
-        rows = conn.execute("SELECT game_id, home_prob, home_margin, locked_at_utc FROM predictions WHERE model = ?",
+        rows = conn.execute(f"SELECT game_id, home_prob, home_margin, locked_at_utc FROM {table} WHERE model = ?",
                             (model,)).fetchall()
-    return {gid: {"home_prob": round(p, 4), "home_margin": round(m, 1), "locked_at_utc": at} for gid, p, m, at in rows}
+    return {gid: {"home_prob": round(p, 4), "home_margin": round(m, 1), "locked_at_utc": at,
+                  "backup": table == forecast.BACKUP_TABLE} for gid, p, m, at in rows}
 
 
 def made_up_margin2(monkeypatch, day: str, games=2):
@@ -222,10 +224,11 @@ def test_each_forecast_says_whose_side_its_reasons_are_told_from(fake_db, monkey
 
 # --- the head-to-head as the page shows it: each day it left out, and why --------------------------
 
-def save(conn, model: str, game_id: str, at: str) -> None:
-    """A made-up forecast of `model` for this stored game, saved at `at` (UTC)."""
-    conn.execute("INSERT INTO predictions SELECT game_id, ?, ?, tip_utc, game_date, home_team_id, away_team_id, "
-                 "0.6, 2.5, 112, 109, NULL, '{}' FROM games WHERE game_id = ?", (model, at, game_id))
+def save(conn, model: str, game_id: str, at: str, table: str = "predictions", prob: float = 0.6) -> None:
+    """A made-up forecast of `model` for this stored game, saved at `at` (UTC) to the prediction log, or
+    to the backup save's table."""
+    conn.execute(f"INSERT INTO {table} SELECT game_id, ?, ?, tip_utc, game_date, home_team_id, away_team_id, "
+                 "?, 2.5, 112, 109, NULL, '{}' FROM games WHERE game_id = ?", (model, at, prob, game_id))
 
 
 def test_the_head_to_head_names_each_day_it_left_out(fake_db):
@@ -267,6 +270,7 @@ def test_the_head_to_head_names_each_day_it_left_out(fake_db):
     assert (plain["games"], plain["pending"], plain["only_a"], plain["only_b"]) == (2, 1, 1, 0)
     # The numbers are forecast's, the line the one `nba log` prints, and its count of left-out games the same.
     assert h2h.pop("line") == forecast.head_to_head_line(plain) and h2h.pop("same_run_minutes") == 15
+    assert h2h.pop("backup_line") == "" and plain["backup"] is None   # no backup saves here
     assert h2h == plain and "; 5 locked in different runs (left out)" in forecast.head_to_head_extras(plain)
     sent = server.log()["head_to_head"]
     assert sent["apart_days"] == days and sent["line"] == forecast.head_to_head_line(plain) and sent["apart"] == 5
@@ -324,6 +328,57 @@ def test_a_head_to_head_with_nothing_shared_leaves_out_no_days(fake_db):
     with closing(store.connect(server.load_config().database)) as conn:
         h2h = server._head_to_head(conn, "margin", "margin2")
     assert h2h["apart_days"] == [] and h2h["apart"] == 0 and h2h["games"] == 0 and h2h["only_a"] == 5
+
+
+# --- a game the regular save missed: shown and graded on the automatic update's backup save ------------
+
+def test_a_game_the_regular_save_missed_is_shown_and_graded_on_its_backup(fake_db):
+    # Today: margin's regular saves at noon UTC win over its backups from 11:00, except for a game whose regular
+    # save is gone. The day before: no regular save, but margin's and margin2's backups of two played games.
+    db = server.load_config().database
+    before = (date.fromisoformat(fake_db) - timedelta(days=1)).isoformat()
+    with closing(sqlite3.connect(db)) as conn, conn:
+        today = [r[0] for r in conn.execute("SELECT game_id FROM predictions WHERE model = 'margin' AND game_date = ? "
+                                            "ORDER BY game_id", (fake_db,))]
+        played = [r[0] for r in conn.execute("SELECT game_id FROM games WHERE game_date = ? AND status = 'final' "
+                                             "ORDER BY game_id", (before,))][:2]
+        for gid in today:
+            save(conn, "margin", gid, f"{fake_db}T11:00:00Z", forecast.BACKUP_TABLE, prob=0.4)
+        conn.execute("DELETE FROM predictions WHERE model = 'margin' AND game_id = ?", (today[0],))
+        for gid in played:
+            save(conn, "margin", gid, f"{before}T17:01:00Z", forecast.BACKUP_TABLE)
+            save(conn, "margin2", gid, f"{before}T17:01:40Z", forecast.BACKUP_TABLE, prob=0.7)
+    regular, backups = saved_rows(db, "margin"), saved_rows(db, "margin", forecast.BACKUP_TABLE)
+    picks = {g["game_id"]: g for g in server.tonight(fake_db)["games"]}
+    assert picks[today[0]]["locked_pick"] == backups[today[0]] and picks[today[0]]["locked_pick"]["backup"] is True
+    assert all(picks[gid]["locked_pick"] == regular[gid] and not picks[gid]["locked_pick"]["backup"]
+               for gid in today[1:])
+    assert all(g["locked"] for g in picks.values())
+    past = {g["game_id"]: g for g in server.tonight(before)["games"]}
+    assert all(past[gid]["locked_pick"] == backups[gid] and past[gid]["locked"] for gid in played)
+    assert all(g["locked_pick"] is None for gid, g in past.items() if gid not in played)
+    # The log grades the day before's two on their backups and marks them, as it marks today's backup.
+    sent = server.log()
+    rows = sent["rows"]
+    assert sum(r["backup"] for r in rows) == 3
+    assert [r["backup"] and r["hit"] is not None for r in rows if r["date"] == before] == [True, True]
+    # Those two pairs of backups are compared apart, on a line of their own: never in the switch rule's numbers.
+    h2h = sent["head_to_head"]
+    assert (h2h["games"], h2h["rule"]["games"], h2h["backup"]["games"]) == (0, 0, 2)
+    assert h2h["backup_line"].startswith("Backup saves (not counted toward the switch rule): margin vs margin2 on 2 "
+                                         "graded games: Brier ")
+    with closing(store.connect(db)) as conn:
+        assert h2h["backup_line"] == forecast.backup_line(forecast.head_to_head(conn, "margin", "margin2"))
+    json.dumps(sent, allow_nan=False)
+
+
+def test_saved_picks_read_a_database_without_the_backup_table(fake_db):
+    # The server's own connections make the table (store.connect); a database no write has opened since has none.
+    db = server.load_config().database
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(f"DROP TABLE {forecast.BACKUP_TABLE}")
+        assert not forecast.has_backup_table(conn)
+        assert server._saved_picks(conn, fake_db, "margin") == saved_rows(db, "margin")
 
 
 # --- margin2 on a database without player box scores, and what invalidates the cache --------------

@@ -174,6 +174,7 @@ def old_server(answers):
         old["/api/log"]["body"].pop(key)
     for row in old["/api/log"]["body"]["rows"]:
         row.pop("challenger_prob")
+        row.pop("backup")
     for key in ("available", "role", "label"):
         old["/api/health"]["body"].pop(key)
     old.pop(challenger_url(old))
@@ -288,6 +289,28 @@ def before_locked_pick(answers):
     routes = locked_earlier(answers)
     for g in routes["/api/tonight"]["body"]["games"] + routes[challenger_url(routes)]["body"]["games"]:
         g.pop("locked_pick")
+    return routes
+
+
+BACKUP_AT = "2026-11-28T17:01:00Z"   # the automatic update's backup save that day: 12:01 PM ET
+# As forecast.backup_line words it (test_backup_save's head-to-head numbers).
+BACKUP_LINE = ("Backup saves (not counted toward the switch rule): margin vs margin2 on 2 graded games: Brier 0.1600 "
+               "vs 0.0900 (difference -0.0700 ± 0.0000); 1 more pending")
+BACKUP_NOTE = "the game has no regular save from before tip-off, so the backup saved earlier that day is graded"
+
+
+def backup_saved(answers):
+    """locked_earlier's day, the regular save having missed two games: they're graded on the automatic update's
+    backup from 12:01 PM ET (locked_pick's `backup`). Houston (game 0) with other numbers than the newest, game 4
+    with the numbers shown; margin2's backup of Houston in its fold-out. The log's first row is graded on its
+    backup, and the head-to-head has its backup line."""
+    routes = locked_earlier(answers)
+    games = routes["/api/tonight"]["body"]["games"]
+    for g in (games[0], games[4], routes[challenger_url(routes)]["body"]["games"][0]):
+        g["locked_pick"].update(locked_at_utc=BACKUP_AT, backup=True)
+    log = routes["/api/log"]["body"]
+    log["rows"][0]["backup"] = True
+    log["head_to_head"]["backup_line"] = BACKUP_LINE
     return routes
 
 
@@ -441,6 +464,7 @@ SCENARIOS = {"as served": copy.deepcopy, "challenger failed": challenger_failed,
              "auto unknown": automatic_update(state="unknown"), "auto challenger short": automatic_update(**AUTO_SHORT),
              "auto elsewhere": automatic_update(**AUTO_ELSEWHERE),
              "locked earlier": locked_earlier, "before locked_pick": before_locked_pick, "card details": card_details,
+             "backup saved": backup_saved,
              **HEAD_TO_HEAD_SCENARIOS, **{f"broken {s}": broken(s) for s in BROKEN}}
 
 
@@ -725,6 +749,39 @@ def test_a_server_without_saved_forecasts_still_shows_which_games_were_locked(dr
     assert '<span class="unlocked">(not locked)</span>' in unsaved and "✗ miss" not in unsaved
     views = [p for key, p in page["parts"].items() if key.startswith("chal ")]
     assert views and all(not v["removed"] for v in views)
+
+
+def test_a_forecast_graded_on_its_backup_says_so(drawn):
+    # The regular save missed Houston and game 4: their badges name the backup saved at 12:01 PM ET, and Houston
+    # is graded on it. A regular save reads as before.
+    routes, page = drawn["backup saved"]
+    assert page["errors"] == [] and page["logged"] == []
+    houston, flipped, _, _, same = cards(page, routes)
+    assert ('<span class="lock">● backup saved before tip-off, 12:01 PM ET: <span class="pick">HOU 72% · HOU '
+            '−7.5</span> (the numbers above are the latest forecast)</span>') in houston
+    assert 'Final PHI 93–131 HOU</span><span class="res-w">✓ hit</span>' in houston
+    assert "locked before" not in houston
+    assert '<span class="lock">● backup saved before tip-off, 12:01 PM ET</span>' in same
+    assert "● locked before tip-off, 6:20 PM ET: " in flipped and "backup" not in flipped
+    # margin2's fold-out names margin2's backup.
+    view = page["parts"][f"chal {routes['/api/tonight']['body']['games'][0]['game_id']}"]
+    assert view["chs"] == "HOU 55% · −1.2 · backup"
+    assert '<span class="lock">● margin2 backup saved before tip-off, 12:01 PM ET</span>' in view["chb"]
+    assert '<span>margin2: <span class="res-w">✓ hit</span></span>' in view["chb"]
+
+
+def test_the_log_tags_a_game_graded_on_its_backup_and_shows_the_backup_line(drawn):
+    _, page = drawn["backup saved"]
+    rows = page["html"]["logrows"].split("<tr>")[1:]
+    assert rows[0].endswith(f' <span class="tag" title="{BACKUP_NOTE}">backup</span></td></tr>')
+    assert not any("backup" in row for row in rows[1:])
+    # The backup saves' own head-to-head, under the main line: never part of the switch rule's numbers.
+    assert f"</span></span></div><div>{BACKUP_LINE}</div>{BRIER}" in page["html"]["h2h"]
+    # As served (no backups), and from a server started before backups: no tag, no line, no backup badge.
+    for name in ("as served", "old server"):
+        _, page = drawn[name]
+        drawn_html = page["html"]["logrows"] + page["html"]["h2h"] + page["html"]["games"]
+        assert page["errors"] == [] and "backup" not in drawn_html, name
 
 
 # --- the cards' lines and numbers: no stray '·' where a line wraps, every number labelled ---------
