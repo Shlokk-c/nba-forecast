@@ -306,8 +306,9 @@ def challenger_text(ch: Challenger, games: int) -> str:
 
 
 def challenger_line(ch: Challenger, games: int) -> str:
-    """'; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it saved), more than 15 min after
-    margin, so those 4 are left out of the head-to-head' (Dec 13, 2026)."""
+    """'; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it saved), in another run, more than
+    15 min after margin, so those 4 are left out of the head-to-head'. (Dec 13, 2026's 4 were saved in
+    the same run as margin's, so they count.)"""
     line = (f"; {ch.model} saved {ch.saved} of {games} at {autorun.local(ch.saved_at)}" if ch.saved_at
             else f"; {ch.model} saved none")
     if ch.tipped:
