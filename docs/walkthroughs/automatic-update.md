@@ -121,6 +121,15 @@ No check runs while the Mac sleeps, and the `caffeinate -i` a check holds only s
 - **Dec 12 and Dec 13, 2026** were both on battery, with the lid closed through the lock run (`pmset -g log`). The Mac woke for a few seconds at a time, and each run crept forward in those wakes:
   - **Sat Dec 12:** the lock run started at 3:38 PM CST, 22 minutes before the first tip, and saved at 5:27 and 5:35 PM CST, after Milwaukee at Memphis had tipped, so each model has 7 of the 8 games.
   - **Sun Dec 13:** elo and margin saved at 1:55 PM CST, 5 minutes before the first tip. margin2 saved 42 minutes later, after 2 games had tipped, and too late for the head-to-head ([above](#the-mac-was-asleep)).
+- **Thu Dec 17, 2026** was the same: lid closed on battery from 3:02 PM CST. The first run waited while the two 7:00 PM ET games tipped, and the second ran the models while the 9:00 PM ET game tipped, so the day has 0 of 3. Such a run is now recorded as `tipped` (`2 games from 7:00 PM ET tipped before this run could save them; ...`), never as `saved` or a quiet `not_open_yet`, and its end record says how long the Mac slept (`slept`, in minutes: the run's wall-clock time less its own clock's). One `missed` notice goes out that evening. A `tipped` run counts as a try like any other, and the games still open after it get the same tries as before.
+- **`nba auto status`** marks a past day that missed games while its runs slept, and says why under the list:
+
+  ```text
+  Last game days: Dec 18 12/12 · Dec 17 0/3 (Mac asleep) · Dec 16 13/13 · Dec 15 1/2 (Mac asleep) · ...
+    Missed games: Dec 17, Dec 15: the Mac slept through saving. Keep the Mac awake with the lid open, ideally plugged in, from when saving starts until it finishes.
+  ```
+
+  A past miss isn't listed under `Problems:`, which is for what needs doing now.
 
 ## Days that change: the NBA Cup knockouts
 
@@ -146,7 +155,8 @@ Every outcome goes into `data/auto/runs.jsonl`, and every run's output into `dat
 | A lock run didn't save, and no automatic try can start 10 minutes or more before a game still to tip | The same notice, ending `No more automatic tries in time today: run nba update before ...` |
 | A lock run didn't save, and the next automatic try comes too late for a game (Christmas: the Mac wakes at 11:50 AM ET, that try fails, and the next can start only at 1:30 PM ET, in the 2:30 game's window) | `Dec 25 forecasts aren't saved yet: stats.nba.com didn't answer (10:50 AM CST). Next try 12:30 PM CST, too late for the 11:00 AM CST game: run nba update before 11:00 AM CST.` |
 | A recent game has no final score (Dec 2's MIN @ LAC, still being played) | `Nothing saved for Dec 3: MIN @ LAC (Dec 2) still has no final score. If it was postponed, saving stays blocked through Dec 5.` |
-| Saved, but the challenger missed games (it was skipped, or a game tipped before it saved), or there was no current report | `Dec 3 saved, but margin2 missed 2 game(s) (finished after they tipped).` |
+| Games tipped during a lock run without a forecast from elo or the main model (the Mac slept through it, most often). Sent at once, the first time it happens that day | `Dec 17: nothing saved: the 9:00 PM ET game tipped before the models finished (the Mac slept 58 of the run's 59 minutes).` When some games were saved, every model that missed games is named: `Dec 17 saved, but elo, margin and margin2 missed 2 game(s) (finished after they tipped). The Mac slept 94 of the run's 95 minutes.` |
+| Saved, but only the challenger missed games (it was skipped, or a game tipped before it saved), or there was no current report | `Dec 3 saved, but margin2 missed 2 game(s) (finished after they tipped).` |
 | The check itself can't run (a broken import, a `config.yaml` that doesn't load, a crash) | `The automatic update can't run: <the error>. Details: data/auto/launchd.log.` |
 
 A deferral, a busy database (`db_locked`), a run that took too long and a run cut off by sleep all count as lock runs that didn't save. Three things are skipped instead, and use no try:

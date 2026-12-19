@@ -32,6 +32,9 @@ from nbaforecast.config import PROJECT_ROOT, Config
 
 LAST_GAME_DAYS = 7               # `nba auto status` lists this many recent game days
 SLEPT = timedelta(minutes=5)     # a try that ended this much later than its own clock says slept on the way
+ASLEEP = "the Mac slept through saving"
+AWAKE_TIP = ("Keep the Mac awake with the lid open, ideally plugged in, from when saving starts until it "
+             "finishes.")
 
 
 @dataclass
@@ -270,9 +273,10 @@ def judge(cfg: Config, t: Today, now: datetime, holder: dict | None) -> View:
     if t.open:
         return still_open(cfg, t, now, d, facts)
     if t.missed:
+        asleep = " (the Mac slept during the run)" if any(slept(x) for x in t.tries if x.kind == "lock") else ""
         return View("on", "warn", f"missed {t.missed} of {len(t.state.games)}",
-                    f"{d}: {t.saved} of {len(t.state.games)} games saved; {t.missed} tipped before they could be",
-                    **facts)
+                    f"{d}: {t.saved} of {len(t.state.games)} games saved; {t.missed} tipped before they could be"
+                    + asleep, **facts)
     if t.saved and t.saved_at is not None:
         games = len(t.state.games)
         text = f"saved {clock(t.saved_at)} · {t.saved}/{games}"
@@ -422,7 +426,8 @@ def day_lines(cfg: Config, now: datetime, records: list[dict]) -> list[str]:
     conn = autorun.open_db(cfg.database)
     try:
         lines.append(next_day_line(conn, cfg, today.day, now))
-        lines.append(recent_days(conn, cfg, today.day, installed_at(records)))
+        days, why = game_days(conn, cfg, today.day, installed_at(records), records)
+        lines += [days] + ([why] if why else [])
     finally:
         conn.close()
     return lines
@@ -493,10 +498,18 @@ def next_day_line(conn, cfg: Config, day: date, now: datetime) -> str:
     return f"Next: {autorun.day_text(next_day)} · {len(state.games)} game(s) · runs from {autorun.both(opens)}"
 
 
-def recent_days(conn, cfg: Config, day: date, installed: datetime | None) -> str:
+def recent_days(conn, cfg: Config, day: date, installed: datetime | None, records: list[dict] = ()) -> str:
     """'Last game days: Dec 13 6/6 (margin2 4/6) · Dec 12 7/8 · before install: Dec 10 0/13, Dec 8 0/2':
     per game day, the games every required model saved, plus the challenger's count on a day it
     saved fewer. The days before the job was installed come last, together."""
+    return game_days(conn, cfg, day, installed, records)[0]
+
+
+def game_days(conn, cfg: Config, day: date, installed: datetime | None, records: list[dict]) -> tuple[str, str]:
+    """recent_days's line, with a day that missed games after the install marked '(Mac asleep)'
+    when its lock runs slept ('Dec 17 0/3 (Mac asleep)'), and a second line saying why those days
+    missed games and what helps ('' when none did). A past miss is never a Problem: nothing can
+    be done about it now."""
     required = autorun.required_models(cfg)
     challenger = challenger_name(cfg)
     rows = conn.execute(f"""
@@ -509,12 +522,49 @@ def recent_days(conn, cfg: Config, day: date, installed: datetime | None) -> str
     if not rows:
         return "Last game days: none"
     first = installed.astimezone(forecast.EASTERN).date() if installed else None
-    after, before = [], []
+    after, before, missed = [], [], {}
     for d, games, saved, theirs in rows:
-        shown = f"{autorun.short_date(date.fromisoformat(d))} {saved or 0}/{games}"
-        if challenger and (theirs or 0) < (saved or 0):
-            shown += f" ({challenger} {theirs or 0}/{games})"
-        (before if first is None or date.fromisoformat(d) < first else after).append(shown)
+        game_day, saved, theirs = date.fromisoformat(d), saved or 0, theirs or 0
+        notes = [f"{challenger} {theirs}/{games}"] if challenger and theirs < saved else []
+        counted = first is not None and game_day >= first
+        if counted and (saved < games or notes):
+            why = missed_why(autorun.read_tries(records, game_day))
+            notes += ["Mac asleep"] if why == ASLEEP else []
+            missed.setdefault(why, []).append(autorun.short_date(game_day))
+        shown = f"{autorun.short_date(game_day)} {saved}/{games}" + (f" ({', '.join(notes)})" if notes else "")
+        (after if counted else before).append(shown)
     if not after:
-        return "Last game days (before install): " + " · ".join(before)
-    return "Last game days: " + " · ".join(after) + (" · before install: " + ", ".join(before) if before else "")
+        return "Last game days (before install): " + " · ".join(before), ""
+    line = "Last game days: " + " · ".join(after) + (" · before install: " + ", ".join(before) if before else "")
+    if not missed:
+        return line, ""
+    why = " · ".join(f"{', '.join(days)}: {reason}" for reason, days in missed.items())
+    helps = f" {AWAKE_TIP}" if ASLEEP in missed or NO_RUN in missed else ""
+    return line, f"  Missed games: {why}.{helps}"
+
+
+NO_RUN = "no run started before the games tipped"
+
+
+def missed_why(tries: list) -> str:
+    """Why a past game day missed games, from its tries: a lock run that slept (the Mac asleep),
+    no lock run at all, or the last lock run's reason when it didn't go as it should."""
+    locks = [t for t in tries if t.kind == "lock"]
+    if any(slept(t) for t in locks):
+        return ASLEEP
+    if not locks:
+        return NO_RUN
+    failed = [t for t in locks if t.outcome not in autorun.FINE]
+    return autorun.REASONS.get(failed[-1].outcome, failed[-1].outcome) if failed else "no run saved them in time"
+
+
+def slept(t: autorun.Try) -> int:
+    """How many whole minutes the Mac slept during a try: its end record's 'slept', or, for a
+    record from before that was kept, an estimate (end time minus start time minus 'seconds',
+    the try's own clock, which stops while the Mac sleeps). 0 for a try with no end record."""
+    if "slept" in t.end:
+        return int(t.end.get("slept") or 0)
+    ended, seconds = autorun.parse_stamp(t.end.get("at")), t.end.get("seconds")
+    if ended is None or not isinstance(seconds, (int, float)):
+        return 0
+    return max(0, autorun.minutes(ended - t.started - timedelta(seconds=seconds)))

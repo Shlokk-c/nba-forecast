@@ -90,7 +90,7 @@ REAL_MISSING = autorun.missing_by_model
     ("ids_still_to_tip", None, "Couldn't list the games still to tip (RuntimeError: boom); going on without it.",
      {"elo": 0, "margin": 0, "margin2": 0}, {}, 3),
     ("missing_by_model", counted_only_without_to_tip,
-     "Couldn't count the games that tipped while the models ran (ValueError: bad state); going on without it.",
+     "Couldn't count the games that tipped during the run (ValueError: bad state); going on without it.",
      {"elo": 0, "margin": 0, "margin2": 0}, {}, 3),
     ("newest_locks", None,
      "Couldn't read the lock times (OperationalError: database is locked); going on without it.",
@@ -126,10 +126,14 @@ def test_missing_by_model_counts_the_games_still_to_tip_when_the_models_started(
     ({"margin2": 3}, {"margin2": 1}, {}, "Dec 3 saved, but margin2 missed 3 game(s) (finished after 1 of them tipped)."),
     ({"margin2": 2}, {"margin2": 1}, {"margin2": "not locked: OperationalError: database is locked"},
      "Dec 3 saved, but margin2 missed 2 game(s) (not locked: OperationalError: database is locked)."),
-    ({"elo": 1, "margin": 1, "margin2": 0}, {"elo": 1, "margin": 1}, {}, ""),   # the notice is about the challenger
+    ({"elo": 1, "margin": 1, "margin2": 0}, {"elo": 1, "margin": 1}, {},       # every model that missed games
+     "Dec 3 saved, but elo and margin missed 1 game(s) (finished after they tipped)."),
+    ({"elo": 1, "margin": 1, "margin2": 3}, {"elo": 1, "margin": 1, "margin2": 1}, {},
+     "Dec 3 saved, but elo and margin missed 1 game(s) (finished after they tipped) · margin2 missed 3 game(s) "
+     "(finished after 1 of them tipped)."),
     ({"margin2": 2}, None, {}, "Dec 3 saved, but margin2 missed 2 game(s)."),    # a record from before this change
 ])
-def test_the_warning_says_why_the_challenger_missed_games(gaps, tipped, skipped, notice, cfg):
+def test_the_warning_says_which_models_missed_games_and_why(gaps, tipped, skipped, notice, cfg):
     end = ended("saved", gaps=gaps, skipped=skipped, report_current=True)
     if tipped is not None:
         end["tipped"] = tipped

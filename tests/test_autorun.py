@@ -690,7 +690,9 @@ def test_games_that_tip_while_it_downloads_are_not_saved(steps, monkeypatch):
 
     monkeypatch.setattr(autorun, "run_update", slow_download)
     out = steps.attempt(last_chance=True)
-    assert out.outcome == "nothing_open" and "models" not in steps.calls
+    assert out.outcome == "tipped" and "models" not in steps.calls   # not a quiet 'nothing_open'
+    assert out.detail == "2 games from 7:30 PM ET tipped before this run could save them; nothing left to save"
+    assert out.gaps == out.tipped == {"elo": 2, "margin": 2, "margin2": 2}
     assert out.requests == 7   # the 6 downloads and the injury report, counted though nothing was saved
 
 
@@ -1759,8 +1761,13 @@ def test_status_names_the_challenger_games_that_tipped_and_the_saves_left_out_of
 def test_last_game_days_mark_the_challengers_short_day_and_group_the_days_before_install(dec13):
     view, _, _, lines = status_at(dec13, "2026-12-14T12:00Z")   # Monday morning: Dec 13 is the last game day
     assert view.text == "runs 6:00 PM ET"
-    assert lines[-3] == ("Last game days: Dec 13 6/6 (margin2 4/6) · Dec 12 1/2 · Dec 11 0/1 · before install: "
-                         "Dec 10 0/2, Dec 8 0/1")
+    # Dec 13's run slept (66 s of work over 1 h 8 min); Dec 12 and 11 have no run in runs.jsonl at all.
+    assert lines[-4] == ("Last game days: Dec 13 6/6 (margin2 4/6, Mac asleep) · Dec 12 1/2 · Dec 11 0/1 · before "
+                         "install: Dec 10 0/2, Dec 8 0/1")
+    assert lines[-3] == ("  Missed games: Dec 13: the Mac slept through saving · Dec 12, Dec 11: no run started before "
+                         "the games tipped. Keep the Mac awake with the lid open, ideally plugged in, from when saving "
+                         "starts until it finishes.")
+    assert lines[-2] == "Problems: none"   # a past miss needs nothing done now
     # Without an install record every day is before it, and the tag is said once.
     with closing(sqlite3.connect(dec13.database)) as conn:
         days = autorun_status.recent_days(conn, dec13, date(2026, 12, 14), None)
@@ -1774,7 +1781,7 @@ def test_a_challenger_turned_off_is_never_short(dec13):
     assert (view.level, view.text) == ("ok", "saved 2:55 PM ET · 6/6")
     assert view.line == "Dec 13: 6 of 6 games saved at 1:55 PM CST"
     assert today is None and lines[2] == "  Saved: elo and margin 6 of 6 at 1:55 PM CST"
-    assert "margin2" not in status_at(off, "2026-12-14T12:00Z")[3][-3]
+    assert "margin2" not in status_at(off, "2026-12-14T12:00Z")[3][-4]
 
 
 def test_after_a_switch_the_challenger_is_margin(cfg, guard_passes):
@@ -1837,7 +1844,7 @@ def test_missed_games_come_before_the_challenger(dec13):
         conn.commit()
     view, _, _, lines = status_at(dec13, "2026-12-13T21:00Z")
     assert (view.level, view.text) == ("warn", "missed 1 of 6")
-    assert view.line == "Dec 13: 5 of 6 games saved; 1 tipped before they could be"
+    assert view.line == "Dec 13: 5 of 6 games saved; 1 tipped before they could be (the Mac slept during the run)"
     assert lines[2] == "  Saved: elo and margin 5 of 6 at 1:55 PM CST · margin2 4 of 6 at 2:37 PM CST · 1 missed"
 
 
