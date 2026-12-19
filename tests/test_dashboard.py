@@ -353,9 +353,10 @@ def test_a_game_the_regular_save_missed_is_shown_and_graded_on_its_backup(fake_d
     assert picks[today[0]]["locked_pick"] == backups[today[0]] and picks[today[0]]["locked_pick"]["backup"] is True
     assert all(picks[gid]["locked_pick"] == regular[gid] and not picks[gid]["locked_pick"]["backup"]
                for gid in today[1:])
-    assert all(g["locked"] for g in picks.values())
+    # 'locked' is a regular save (the page's 'N locked'): a game graded on its backup isn't
+    assert [gid for gid, g in picks.items() if not g["locked"]] == [today[0]]
     past = {g["game_id"]: g for g in server.tonight(before)["games"]}
-    assert all(past[gid]["locked_pick"] == backups[gid] and past[gid]["locked"] for gid in played)
+    assert all(past[gid]["locked_pick"] == backups[gid] and not past[gid]["locked"] for gid in played)
     assert all(g["locked_pick"] is None for gid, g in past.items() if gid not in played)
     # The log grades the day before's two on their backups and marks them, as it marks today's backup.
     sent = server.log()
@@ -630,3 +631,21 @@ def test_during_the_group_stage_the_cup_has_no_bracket_and_counts_the_group_game
 
 def test_a_season_without_a_cup_says_so(fake_db):
     assert server.cup() == {"available": False, "model": "margin"}
+
+
+def test_the_logs_challenger_column_never_pairs_a_regular_save_with_a_backup(fake_db):
+    # The day before fake_db: margin's regular save of a played game, and margin2's only save of it a backup.
+    # The log grades margin on its save, but leaves the margin2 column empty rather than set the two side by side.
+    db = server.load_config().database
+    before = (date.fromisoformat(fake_db) - timedelta(days=1)).isoformat()
+    with closing(sqlite3.connect(db)) as conn, conn:
+        gid = conn.execute("SELECT game_id FROM games WHERE game_date = ? AND status = 'final' ORDER BY game_id",
+                           (before,)).fetchone()[0]
+        conn.execute("DELETE FROM predictions WHERE game_id = ?", (gid,))
+        save(conn, "margin", gid, f"{before}T23:00:00Z")
+        save(conn, "margin2", gid, f"{before}T17:01:00Z", forecast.BACKUP_TABLE, prob=0.7)
+        away, home = conn.execute("SELECT away_team_id, home_team_id FROM games WHERE game_id = ?", (gid,)).fetchone()
+    teams = forecast.team_lookup(sqlite3.connect(db))
+    (row,) = [r for r in server.log(limit=500)["rows"] if r["date"] == before and r["away"] == teams[away]["abbr"]
+              and r["home"] == teams[home]["abbr"]]
+    assert (row["backup"], row["challenger_prob"]) == (False, None)

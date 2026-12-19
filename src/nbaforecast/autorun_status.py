@@ -21,9 +21,11 @@ That day reads amber.
 
 The backup save (autorun's 'backup' runs, from 12:00 PM ET) is shown apart. Only the lock runs
 and refreshes are tries here: a backup that failed never makes the day read 'retrying' or 'not
-saved'. A game that tipped without a regular save from elo and the main model, but that the
-backup holds, isn't missed: it is graded on the backup (forecast.prediction_log), and the day
-reads amber ('backup 1'), as on Dec 17, 2026 with a noon backup (0 of 3 saved by the lock runs).
+saved', and a backup the git guard skipped never turns it red. A game that tipped without a
+regular save from elo and the main model, but that the backup holds, isn't missed: it is graded
+on the backup (forecast.prediction_log), and the day reads amber: 'saved 7:41 PM ET · 2/3 ·
+backup 1' when the regular save got the others, 'backup saved 12:01 PM ET · 3/3' when it got none
+(Dec 17, 2026, 0 of 3 saved, had a noon backup run).
 
 The job is one per Mac, whichever copy (checkout) of the project installed it. In a copy it
 doesn't run, the status names the copy it runs and says nothing needs doing here. It never
@@ -274,10 +276,12 @@ def installed_at(records: list[dict]) -> datetime | None:
 
 
 def code_skip(records: list[dict], day: date, tries: list) -> str:
-    """The git guard's reason when it skipped a run due today after the last try, else ''."""
-    last_try = tries[-1].started if tries else None
+    """The git guard's reason when it skipped a lock run or refresh due today after the last of
+    them, else ''. A skipped backup doesn't count: the lock runs may still save the day."""
+    locks = autorun.lock_tries(tries)
+    last_try = locks[-1].started if locks else None
     for record in reversed(records):
-        if record.get("event") != "skip" or record.get("day") != day.isoformat():
+        if record.get("event") != "skip" or record.get("day") != day.isoformat() or record.get("kind") == autorun.BACKUP:
             continue
         moment = autorun.parse_stamp(record.get("at"))
         if record.get("reason") == "code_not_committed" and (last_try is None or (moment and moment > last_try)):
@@ -616,21 +620,23 @@ def game_days(conn, cfg: Config, day: date, installed: datetime | None, records:
     if not missed:
         return line, ""
     why = " · ".join(f"{', '.join(days)}: {reason}" for reason, days in missed.items())
-    helps = f" {AWAKE_TIP}" if ASLEEP in missed or NO_RUN in missed else ""
+    helps = f" {AWAKE_TIP}" if {ASLEEP, NO_RUN, NO_LOCK_RUN} & set(missed) else ""
     return line, f"  Missed games: {why}.{helps}"
 
 
 NO_RUN = "no run started before the games tipped"
+NO_LOCK_RUN = "no lock run started before the games tipped, and the backup didn't save them"
 
 
 def missed_why(tries: list) -> str:
     """Why a past game day missed games, from its tries: a lock run that slept (the Mac asleep),
-    no lock run at all, or the last lock run's reason when it didn't go as it should."""
+    no lock run at all (no run of any kind, or only backups that didn't save the games), or the
+    last lock run's reason when it didn't go as it should."""
     locks = [t for t in tries if t.kind == "lock"]
     if any(slept(t) for t in locks):
         return ASLEEP
     if not locks:
-        return NO_RUN
+        return NO_LOCK_RUN if autorun.backup_tries(tries) else NO_RUN
     failed = [t for t in locks if t.outcome not in autorun.FINE]
     return autorun.REASONS.get(failed[-1].outcome, failed[-1].outcome) if failed else "no run saved them in time"
 

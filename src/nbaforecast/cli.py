@@ -950,18 +950,13 @@ def _pick_text(home_prob: float, home_margin: float, home: str, away: str) -> st
 
 def _saved_picks(conn, day: str, model: str) -> dict[str, tuple]:
     """`model`'s forecasts saved before tip-off for `day`'s games, by game id: (home_prob,
-    home_margin, locked_at_utc, backup). The regular save's when there is one, otherwise the
-    automatic update's backup save of that day (backup True), as forecast.prediction_log grades
-    them. A database without the backup table has no backups. Read only."""
+    home_margin, locked_at_utc, backup), from forecast.saved_picks: the regular save's when there
+    is one, otherwise, once the game has tipped, the automatic update's backup save of that day
+    (backup True), as forecast.prediction_log grades them. Read only."""
     from nbaforecast import forecast
 
-    picks = {}
-    tables = [forecast.LOG_TABLE] + ([forecast.BACKUP_TABLE] if forecast.has_backup_table(conn) else [])
-    for table in tables:
-        for game_id, prob, margin, at in conn.execute(f"SELECT game_id, home_prob, home_margin, locked_at_utc "
-                                                      f"FROM {table} WHERE game_date = ? AND model = ?", (day, model)):
-            picks.setdefault(game_id, (prob, margin, at, table == forecast.BACKUP_TABLE))
-    return picks
+    return {game_id: (pick["home_prob"], pick["home_margin"], pick["locked_at_utc"], pick["backup"])
+            for game_id, pick in forecast.saved_picks(conn, day, model).items()}
 
 
 def _grade(saved: tuple | None, home_won: bool) -> str:

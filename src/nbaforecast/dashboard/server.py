@@ -252,18 +252,18 @@ def _slate_date(predictions: pd.DataFrame, date: str | None):
 
 def _saved_picks(conn, day: str | None, model: str) -> dict[str, dict]:
     """`model`'s forecasts saved before tip-off for `day`'s games, by game id: {home_prob,
-    home_margin, locked_at_utc, backup}, rounded like the newest numbers the cards show. It only
-    reads: the prediction log, and for a game with no regular save the automatic update's backup
-    save of that day (forecast.BACKUP_TABLE, backup true), as forecast.prediction_log grades them.
-    The cards grade a finished game on this pick, not on the newest one."""
-    picks = {}
-    tables = [forecast.LOG_TABLE] + ([forecast.BACKUP_TABLE] if forecast.has_backup_table(conn) else [])
-    for table in tables:
-        for game_id, prob, margin, at in conn.execute(f"SELECT game_id, home_prob, home_margin, locked_at_utc "
-                                                      f"FROM {table} WHERE game_date = ? AND model = ?", (day, model)):
-            picks.setdefault(game_id, {"home_prob": round(prob, 4), "home_margin": round(margin, 1),
-                                       "locked_at_utc": at, "backup": table == forecast.BACKUP_TABLE})
-    return picks
+    home_margin, locked_at_utc, backup}, rounded like the newest numbers the cards show
+    (forecast.saved_picks: the regular save, else, once the game has tipped, the automatic
+    update's backup save, backup true, as forecast.prediction_log grades them). It only reads. The
+    cards grade a finished game on this pick, not on the newest one."""
+    return {game_id: {**pick, "home_prob": round(pick["home_prob"], 4), "home_margin": round(pick["home_margin"], 1)}
+            for game_id, pick in forecast.saved_picks(conn, day, model).items()}
+
+
+def _locked(saved: dict, game_id: str) -> bool:
+    """Whether the game has a regular save in the prediction log: what 'locked' means on the page
+    (its 'N locked' count), so a backup, which is graded only when that save is missing, isn't."""
+    return game_id in saved and not saved[game_id].get("backup")
 
 
 def _out(fc, g, side: str) -> list[dict]:
@@ -373,7 +373,7 @@ def tonight(date: str | None = None):
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
             "reasons_side": _reasons_side(g),
             "status": g.status, "home_pts": _int(g.home_pts), "away_pts": _int(g.away_pts),
-            "locked": g.game_id in saved, "locked_pick": saved.get(g.game_id),
+            "locked": _locked(saved, g.game_id), "locked_pick": saved.get(g.game_id),
             "out_home": _out(fc, g, "home"),
             "out_away": _out(fc, g, "away"),
             "tip_passed": isinstance(g.tip_utc, str) and g.tip_utc <= forecast.utc_stamp(forecast.utc_now()),
@@ -419,7 +419,7 @@ def challenger(date: str | None = None):
             "reasons": [{"label": k, "points": round(v, 1)} for k, v in forecast.reasons_for(fc, g)[:4]],
             "reasons_side": _reasons_side(g),
             "out_home": _out(fc, g, "home"), "out_away": _out(fc, g, "away"),
-            "locked": g.game_id in saved, "locked_pick": saved.get(g.game_id)}
+            "locked": _locked(saved, g.game_id), "locked_pick": saved.get(g.game_id)}
            for g in games.itertuples()]
     margin2 = name == forecast.CHALLENGER
     note = _provisional(fc, target)
@@ -596,18 +596,23 @@ def log(limit: int = 50):
     entries = forecast.prediction_log(conn, main)
     elo_entries = forecast.prediction_log(conn, "elo")
     other_entries = forecast.prediction_log(conn, other)
-    other_prob = dict(zip(other_entries["game_id"], other_entries["home_prob"]))
+    # the challenger's graded forecast of each game, and whether it is a backup: shown next to the main model's
+    # only when both are the same kind, as the head-to-head pairs them (a regular save never meets a backup)
+    other_prob = {g: (prob, bool(backup)) for g, prob, backup in
+                  zip(other_entries["game_id"], other_entries["home_prob"], other_entries["backup"])}
     teams = forecast.team_lookup(conn)
     abbr = lambda tid: teams.get(tid, {}).get("abbr", "?")
     rows = []
     for e in entries.head(limit).itertuples():
         home_fav = e.home_prob >= 0.5
-        theirs = other_prob.get(e.game_id)
+        theirs, kind = other_prob.get(e.game_id, (None, None))
+        theirs = theirs if kind == bool(e.backup) else None
         rows.append({
             "date": e.game_date, "away": abbr(e.away_team_id), "home": abbr(e.home_team_id),
             "pick": abbr(e.home_team_id) if home_fav else abbr(e.away_team_id),
             "prob": round(max(e.home_prob, 1 - e.home_prob), 4), "spread": round(abs(e.home_margin), 1),
-            # the challenger's locked chance for the same pick, when it locked this game too
+            # the challenger's locked chance for the same pick, when it locked this game too (both regular
+            # saves, or both backups)
             "challenger_prob": None if theirs is None else round(theirs if home_fav else 1 - theirs, 4),
             "status": e.status, "home_pts": _int(e.home_pts), "away_pts": _int(e.away_pts),
             "hit": None if pd.isna(e.hit) else bool(e.hit), "locked_at": e.locked_at_utc,

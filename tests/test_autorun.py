@@ -1759,7 +1759,7 @@ def test_status_names_the_challenger_games_that_tipped(dec13):
     assert lines[1:5] == [
         "Today, Sun Dec 13 (ET): 6 game(s) · first tip 3:00 PM ET (2:00 PM CST) · 6 saved by elo and margin",
         "  Saved: elo and margin 6 of 6 at 1:55 PM CST · margin2 4 of 6 at 2:37 PM CST",
-        "  Backup: not needed (no game left to save)",   # Dec 13, 2026 was before the backup save
+        "  Backup: not needed (every game saved)",   # Dec 13, 2026 was before the backup save
         # The run's own clock counted 66 s; it ended 1 h 8 min after it started: the Mac slept in between.
         "  Tries: 1 of 4 · 1:29 PM CST lock saved (7 requests, 66 s of work over 1 h 8 min: the Mac slept)"]
     assert lines[-2] == f"Problems: {DEC13_LINE}"

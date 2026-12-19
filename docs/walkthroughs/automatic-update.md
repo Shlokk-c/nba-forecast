@@ -32,7 +32,7 @@ With uncommitted changes, or on another branch, the last line says the run would
 
 ## Why it exists
 
-Each game's forecast is saved once, by the first run before tip-off, and never edited. So when that run happens matters:
+Each game's regular forecast is saved once, by the first lock run (or `nba update`) before tip-off, and never edited. So when that run happens matters (the [backup save](#the-backup-save) is kept apart):
 
 - **Too early, and it misses the injury report.** On Dec 2, a manual `nba update` started at 11:13 PM CST, which was already 12:13 AM ET on Dec 3. It would have saved Dec 3's forecasts for good, with the previous night's injury report. It saved nothing only because a late Dec 2 game, MIN @ LAC, was still being played.
 - **Too late, and the games have started.** A forgotten day leaves no forecasts at all.
@@ -108,6 +108,7 @@ The same rule gives a 9:30 AM ET start for the 10:30 AM ET game on Sun Jan 17, 2
 ```text
 Today, Sun Dec 13 (ET): 6 game(s) · first tip 3:00 PM ET (2:00 PM CST) · 6 saved by elo and margin
   Saved: elo and margin 6 of 6 at 1:55 PM CST · margin2 4 of 6 at 2:37 PM CST
+  Backup: not needed (every game saved)
   Tries: 1 of 4 · 1:29 PM CST lock saved (7 requests, 66 s of work over 1 h 8 min: the Mac slept)
 ```
 
@@ -145,10 +146,11 @@ On a game day the automatic update also saves every open game earlier, as a back
 - **When.** From 12:00 PM ET (`auto.backup_hour_et`), or 4 hours before the first open tip when that's earlier, and never before 8:00 AM ET. Dec 3's backup runs at noon; a 2:30 PM ET first tip backs up at 10:30 AM. Christmas's noon tip backs up at 8:00 AM ET, three hours before its window opens at 11:00 AM. No backup starts within 30 minutes of the window: the lock run is coming.
 - **What it does.** The same download, data checks, injury report and models as a lock run. It saves every open game to a table of its own, `backup_predictions`, insert-only like the prediction log. It doesn't hold off for a newer injury report: the lock run reads the newest one later.
 - **Its tries.** 2 of its own, apart from the day's 4, and at least 10 minutes after any other try. A backup never ends the day's lock runs. One that finds a recent game without a final score, fails its data checks or finds the download wrong stops the backups for that day.
-- **Which forecast counts.** A game's forecast is the regular save when there is one. The backup is used only for a game and model with no regular save, so which one is graded depends only on which saves exist, never on a result. `nba log` and `nba today` mark such a game `(backup)`, and the dashboard's badge reads `● backup saved before tip-off, 12:01 PM ET`.
+- **Which forecast counts.** A game's forecast is the regular save when there is one. The backup is used only for a game and model with no regular save, and only once the game has tipped: until then the regular save may still come, so on a normal day a backup is never shown. Which one is graded depends only on which saves exist, never on a result. `nba log` and `nba today` mark such a game `(backup)`, and the dashboard's badge reads `● backup saved before tip-off, 12:01 PM ET`.
 - **The switch rule isn't affected.** Only regular saves count toward its 500 shared games. A regular save is never paired with a backup. Two backups are compared only with each other, on a line of their own under the head-to-head in `nba log` and on the dashboard: `Backup saves (not counted toward the switch rule): margin vs margin2 on ...`.
-- **What `nba auto status` shows.** A `Backup:` line under the day's saves: `Backup: backup from 12:00 PM ET (11:00 AM CST)` in the morning, `Backup: 3 of 3 game(s) saved at 11:00 AM CST` once it ran, `Backup: off (auto.backup: false)` when turned off. The `Tries:` line counts only lock runs and refreshes, and a backup that failed never turns the day to `retrying` or `not saved`. A day graded partly on the backup reads amber (`saved 7:41 PM ET · 2/3 · backup 1`), and `Last game days` counts the games the backup filled in: `Dec 17 3/3 (3 from the backup)`, had it run that day.
-- **No notice of its own.** The lock runs still save the day, and their notices say when they don't. A `missed` notice says when the backup has the lost games: `... The backup saved earlier today has them, so they are still graded.`
+- **What `nba auto status` shows.** A `Backup:` line under the day's saves: `Backup: from 12:00 PM ET (11:00 AM CST)` in the morning, `Backup: 3 of 3 game(s) saved at 11:00 AM CST` once it ran (the time it saved), `Backup: off (auto.backup: false)` when turned off. The `Tries:` line counts only lock runs and refreshes, and a backup that failed never turns the day to `retrying` or `not saved`. A day graded partly on the backup reads amber (`saved 7:41 PM ET · 2/3 · backup 1`), and `Last game days` counts the games the backup filled in: `Dec 17 3/3 (3 from the backup)`, had it run that day.
+- **A backup that runs long.** If the Mac sleeps in the middle of a backup, the backup finishes when the Mac wakes, and the same check then decides again: a lock run that is due starts at once, and a window that opens within 17 minutes is waited for, awake, as a check of its own would. launchd starts no check while one is running, so the lock run doesn't wait for the next quarter hour.
+- **No notice of its own.** The lock runs still save the day, and their notices say when they don't. A backup the git guard skips is recorded, but sends no notice and doesn't turn the day red: the lock run's own skip, if the code is still uncommitted then, sends the day's notice. A `missed` notice says when the backup has the lost games: `... The backup saved earlier today has them, so they are still graded.`
 
 **Dec 17, 2026.** The lid was closed on battery from 3:02 PM CST, and the day ended with 0 of 3 games saved ([above](#keep-the-mac-awake)). A backup at noon ET (11:00 AM CST) would have run before the lid closed, and all 3 games would have been graded. A study of the data found that the 5 games lost since Dec 12 would all have been saved.
 

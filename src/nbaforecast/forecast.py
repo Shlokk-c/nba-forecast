@@ -10,9 +10,10 @@ margin2 until a switch, margin after it. margin2 replaces margin only by the swi
 below, judged on the live log, and only by a manual edit of main_model in config.yaml.
 
 The automatic update also saves a backup earlier on each game day (BACKUP_TABLE, from 12:00 PM
-ET). A game's forecast is the regular save when there is one, else that backup (prediction_log),
-so a game still gets graded when the regular save never happened. Backups never count toward
-the switch rule: head_to_head compares them apart.
+ET). A game's forecast is the regular save when there is one, else, once the game has tipped
+(no regular save can come any more), that backup (prediction_log): so a game still gets graded
+when the regular save never happened. Backups never count toward the switch rule: head_to_head
+compares them apart.
 """
 
 import json
@@ -507,28 +508,58 @@ def has_backup_table(conn) -> bool:
                         (BACKUP_TABLE,)).fetchone() is not None
 
 
-def prediction_log(conn, model: str = MODEL) -> pd.DataFrame:
+# A backup row counts for a game only once the game, as the schedule has it now, has tipped or is
+# final: before that the regular save may still come (lock_predictions saves only before tip-off).
+BACKUP_USABLE = "(t.status = 'final' OR t.tip_utc <= ?)"
+
+
+def prediction_log(conn, model: str = MODEL, now: datetime | None = None) -> pd.DataFrame:
     """Every saved forecast, with the final score once the game has been played.
 
-    A game's forecast is the regular save (the prediction log) when there is one, otherwise the
-    automatic update's backup save of that day (BACKUP_TABLE), with `backup` True. Both were saved
-    before tip-off, and which one counts depends only on which saves exist, never on a result.
-    Example: on a day the Mac slept through the evening save, the noon backups are graded.
+    A game's forecast is the regular save (the prediction log) when there is one. Otherwise, once
+    the game has tipped (by `now`, the current time by default), it is the automatic update's
+    backup save of that day (BACKUP_TABLE), with `backup` True: no regular save can come after
+    tip-off. Both were saved before tip-off, and which one counts depends only on which saves
+    exist, never on a result. Example: on a day the Mac slept through the evening save, the noon
+    backups are graded; on a normal day they are never shown.
     """
     backups = has_backup_table(conn)
     rows = "SELECT p.*, 0 AS backup FROM predictions p WHERE p.model = ?"
+    params = [model]
     if backups:
-        rows += f""" UNION ALL SELECT b.*, 1 AS backup FROM {BACKUP_TABLE} b WHERE b.model = ? AND NOT EXISTS
+        rows += f""" UNION ALL SELECT b.*, 1 AS backup FROM {BACKUP_TABLE} b JOIN games t ON t.game_id = b.game_id
+                     WHERE b.model = ? AND {BACKUP_USABLE} AND NOT EXISTS
                      (SELECT 1 FROM predictions p WHERE p.game_id = b.game_id AND p.model = b.model)"""
+        params += [model, utc_stamp(now or utc_now())]
     log = pd.read_sql_query(f"""
         SELECT s.*, g.status, g.home_pts, g.away_pts
         FROM ({rows}) s LEFT JOIN games g ON g.game_id = s.game_id
-        ORDER BY s.game_date DESC, s.tip_utc DESC""", conn, params=(model, model) if backups else (model,))
+        ORDER BY s.game_date DESC, s.tip_utc DESC""", conn, params=params)
     log["backup"] = log["backup"].astype(bool)
     final = log["status"] == "final"
     log["home_won"] = (log["home_pts"] > log["away_pts"]).where(final)
     log["hit"] = ((log["home_prob"] >= 0.5) == log["home_won"]).where(final)
     return log
+
+
+def saved_picks(conn, day: str, model: str, now: datetime | None = None) -> dict[str, dict]:
+    """`model`'s graded forecast of each of `day`'s games, by game id: {home_prob, home_margin,
+    locked_at_utc, backup}, by prediction_log's rule (the regular save, else once the game has
+    tipped the backup). Games are matched by id through the schedule, as autorun.read_day matches
+    them: a game moved to `day` after it was saved (postponed, same id) keeps the forecast that
+    `nba log` grades. What `nba today` and the dashboard's cards grade a finished game on."""
+    picks = {}
+    for game_id, prob, margin, at in conn.execute(
+            "SELECT p.game_id, p.home_prob, p.home_margin, p.locked_at_utc FROM predictions p JOIN games g "
+            "ON g.game_id = p.game_id WHERE g.game_date = ? AND p.model = ?", (day, model)):
+        picks[game_id] = {"home_prob": prob, "home_margin": margin, "locked_at_utc": at, "backup": False}
+    if has_backup_table(conn):
+        for game_id, prob, margin, at in conn.execute(
+                f"SELECT b.game_id, b.home_prob, b.home_margin, b.locked_at_utc FROM {BACKUP_TABLE} b JOIN games t "
+                f"ON t.game_id = b.game_id WHERE t.game_date = ? AND b.model = ? AND {BACKUP_USABLE}",
+                (day, model, utc_stamp(now or utc_now()))):
+            picks.setdefault(game_id, {"home_prob": prob, "home_margin": margin, "locked_at_utc": at, "backup": True})
+    return picks
 
 
 def log_summary(log: pd.DataFrame) -> dict:
@@ -553,7 +584,7 @@ def same_run(locked_a: pd.Series, locked_b: pd.Series, runs=()) -> pd.Series:
     return same
 
 
-def head_to_head(conn, model_a: str, model_b: str, runs=()) -> dict:
+def head_to_head(conn, model_a: str, model_b: str, runs=(), now: datetime | None = None) -> dict:
     """Two models on the games BOTH locked before tip-off, in the same run, that are now final.
 
     model_a is the main model and model_b the one compared with it (the challenger). A game
@@ -579,8 +610,9 @@ def head_to_head(conn, model_a: str, model_b: str, runs=()) -> dict:
                          and brier_diff_se on them
         rule             progress toward the agreed switch rule (switch_rule)
         backup           the same comparison on the backup saves, for games the regular saves
-                         don't pair (backup_head_to_head; None when there are none): shown
-                         apart, and never part of the numbers above or of the rule
+                         don't pair that have tipped by `now` (backup_head_to_head; None when
+                         there are none): shown apart, and never part of the numbers above or of
+                         the rule
 
     Only the regular saves (the prediction log) count above: the agreed rule was set on them.
 
@@ -607,22 +639,27 @@ def head_to_head(conn, model_a: str, model_b: str, runs=()) -> dict:
                            "brier_a": decided["a"]["brier"], "brier_b": decided["b"]["brier"],
                            "brier_diff": decided["brier_diff"], "brier_diff_se": decided["brier_diff_se"]}
     out["rule"] = switch_rule(out)
-    out["backup"] = backup_head_to_head(conn, model_a, model_b, set(same["game_id"]), runs)
+    out["backup"] = backup_head_to_head(conn, model_a, model_b, set(same["game_id"]), runs, now)
     return out
 
 
-def backup_head_to_head(conn, model_a: str, model_b: str, paired=(), runs=()) -> dict | None:
+def backup_head_to_head(conn, model_a: str, model_b: str, paired=(), runs=(),
+                        now: datetime | None = None) -> dict | None:
     """The two models on their backup saves (BACKUP_TABLE), for the games the regular saves don't
     pair: one of the models has no regular save of the game, or the two were saved in different
     runs. `paired` holds the games head_to_head compares on the regular saves, which are left out
-    here. A regular save is never paired with a backup: the two come from different downloads and
-    injury reports. Two backups pair only when saved in the same run (same_run). None when no game
-    has two backups to compare; otherwise games, pending, apart, gone, a, b, brier_diff and
-    brier_diff_se, as head_to_head has them. Never counted toward the switch rule."""
+    here, and so is a game that hasn't tipped by `now` (its regular saves may still come) or is no
+    longer on the schedule. A regular save is never paired with a backup: the two come from
+    different downloads and injury reports. Two backups pair only when saved in the same run
+    (same_run). None when no game has two backups to compare; otherwise games, pending (tipped,
+    not final yet), apart, gone (always 0 here), a, b, brier_diff and brier_diff_se, as
+    head_to_head has them. Never counted toward the switch rule."""
     if not has_backup_table(conn):
         return None
     pairs = _pairs(conn, BACKUP_TABLE, model_a, model_b)
-    pairs = pairs[~pairs["game_id"].isin(set(paired))]
+    tipped = pairs["stored"].notna() & ((pairs["status"] == "final")
+                                        | (pairs["tip_utc"].fillna("~") <= utc_stamp(now or utc_now())))
+    pairs = pairs[tipped & ~pairs["game_id"].isin(set(paired))]
     if pairs.empty:
         return None
     same, apart, gone, done = _same_run_pairs(pairs, runs)

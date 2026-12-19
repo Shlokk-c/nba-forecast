@@ -354,9 +354,9 @@ def test_the_dry_run_and_backup_text(slate, monkeypatch):
         "backup table, which is graded only for a game the lock runs don't save."]
     state = day_state("2026-12-03", game("1", "2026-12-04T00:30Z"), game("2", "2026-12-04T01:00Z"))
     text = lambda now, tries=(), s=SETTINGS, st=state: autorun.backup_text(st, list(tries), s, at(now))
-    assert text("2026-12-03T15:00Z") == "backup from 12:00 PM ET (11:00 AM CST)"
+    assert text("2026-12-03T15:00Z") == "from 12:00 PM ET (11:00 AM CST)"
     assert text("2026-12-03T17:05Z", [tried(NOON, "download_failed", "backup")]) == (
-        "backup from 12:10 PM ET; the last try didn't save (stats.nba.com didn't answer, 11:00 AM CST)")
+        "from 12:10 PM ET; the last try didn't save (stats.nba.com didn't answer, 11:00 AM CST)")
     assert text(NOON, s=AutoSettings(backup=False)) == "off (auto.backup: false)"
     assert text("2026-12-03T23:00Z") == "none: the lock runs save from 6:30 PM ET (5:30 PM CST)"
     held = replace(state, games=tuple(replace(g, backups=frozenset(BACKED)) for g in state.games))
@@ -488,7 +488,7 @@ def test_a_failed_backup_never_makes_the_status_say_retrying_or_not_saved(slate,
     assert (view.level, view.text, today) == ("plain", "runs 6:30 PM ET", None)
     assert lines[1:4] == [
         "Today, Thu Dec 3 (ET): 2 game(s) · first tip 7:30 PM ET (6:30 PM CST) · 0 saved by elo and margin",
-        "  Backup: backup from 12:10 PM ET; the last try didn't save (stats.nba.com didn't answer, 11:00 AM CST)",
+        "  Backup: from 12:10 PM ET; the last try didn't save (stats.nba.com didn't answer, 11:00 AM CST)",
         "  Tries: none yet (at most 4 a day)"]
     assert lines[-2] == "Problems: none"
     # Its second try failed too. The backups use none of the day's tries, even with one try a day.
@@ -496,7 +496,8 @@ def test_a_failed_backup_never_makes_the_status_say_retrying_or_not_saved(slate,
     for config in (slate, replace(slate, auto=replace(slate.auto, tries_per_day=1))):
         view, _, today, lines = status_at(config, "2026-12-03T17:30Z")
         assert (view.level, view.text, today) == ("plain", "runs 6:30 PM ET", None)
-        assert lines[2] == "  Backup: no backup today (its 2 tries are used)"
+        assert lines[2] == ("  Backup: none today (its 2 tries are used); the last try didn't save (stats.nba.com "
+                            "didn't answer, 11:15 AM CST)")
 
 
 def test_retrying_is_read_from_the_last_lock_try(cfg):
@@ -636,3 +637,122 @@ def test_auto_status_says_so_when_no_game_day_came_before_today(cfg, guard_passe
         conn.commit()
     lines = status_at(cfg, NOON)[3]
     assert "Last game days: none" in lines and not any(line.startswith("Can't read") for line in lines)
+
+
+# --- what the review found (Dec 19, 2026) ----------------------------------------------------------
+
+def test_a_backup_the_git_guard_skips_sends_no_notice_and_leaves_the_day_to_the_lock_run(day_of):
+    # Noon: config.yaml has uncommitted edits, so the backup is skipped. No notice: the day's one 'code' notice
+    # must stay for the lock run, and the row stays plain (the lock runs may still save the day).
+    day_of.git_problem = "uncommitted changes in config.yaml"
+    day_of.now = at(NOON)
+    assert day_of.tick() == 0 and day_of.children == []
+    (skipped,) = day_of.records("skip")
+    assert (skipped["kind"], skipped["reason"], day_of.sent) == ("backup", "code_not_committed", [])
+    view = status_at(day_of.cfg, "2026-12-03T17:05Z")[0]
+    assert (view.level, view.text) == ("plain", "runs 6:30 PM ET")
+    day_of.now = at("2026-12-03T23:30Z")   # still uncommitted when the window opens: the lock run's skip says so
+    day_of.tick()
+    assert day_of.sent == ["Today's forecasts won't be saved automatically: uncommitted changes in config.yaml. "
+                           "Commit on main, or run nba update yourself."]
+    assert status_at(day_of.cfg, "2026-12-03T23:35Z")[0].text == "not saved: code not committed"
+
+
+def ends_at(monkeypatch, check, when):
+    """The backup child finishes at `when` (the Mac slept in it, or a download hung)."""
+    finish = BackupChild.finish
+
+    def late(self):
+        finish(self)
+        if self.arg("--kind") == "backup":
+            check.now = at(when)
+
+    monkeypatch.setattr(BackupChild, "finish", late)
+
+
+def test_a_backup_the_mac_slept_in_is_followed_by_the_lock_run_in_the_same_check(day_of, monkeypatch):
+    # The noon backup starts, the lid closes, and the Mac wakes at 6:50 PM ET, inside the window. launchd starts
+    # no check while this one runs, so this check runs the lock run itself instead of leaving it to 7:00.
+    ends_at(monkeypatch, day_of, "2026-12-03T23:50Z")
+    day_of.now = at(NOON)
+    assert day_of.tick() == 0
+    assert [c.arg("--kind") for c in day_of.children] == ["backup", "lock"]
+    assert [(r["kind"], r["number"]) for r in day_of.records("start")] == [("backup", 1), ("lock", 1)]
+    assert [r["outcome"] for r in day_of.records("end")] == ["saved", "saved"]
+
+
+def test_a_backup_that_ends_just_before_the_window_stays_up_for_it(day_of, monkeypatch):
+    # The 5:45 PM ET backup ends at 6:20, after the 6:15 check that would have stayed up for the 6:30 window
+    # (launchd skipped it): this check stays awake until 6:30 and runs the lock run.
+    ends_at(monkeypatch, day_of, "2026-12-03T23:20Z")
+    day_of.now = at("2026-12-03T22:45Z")
+    day_of.tick()
+    assert [c.arg("--kind") for c in day_of.children] == ["backup", "lock"]
+    assert day_of.slept == [at("2026-12-03T23:30Z")] and day_of.awake == [autorun.AWAKE_CAP] * 2
+
+
+def test_after_a_normal_backup_the_check_only_reads_again(day_of):
+    day_of.now = at(NOON)
+    day_of.tick()
+    assert len(day_of.children) == 1 and day_of.slept == [] and day_of.awake == [autorun.AWAKE_CAP]
+
+
+def test_no_backup_is_promised_when_its_start_is_within_30_minutes_of_the_window():
+    early = day_state("2026-12-10", game("1", "2026-12-10T14:30Z"))   # 9:30 AM EST: the window opens at 8:30
+    for now in ("2026-12-10T12:00Z", "2026-12-10T13:00Z"):          # the backup could only start at 8:00
+        decision = decide(at(now), early, [], SETTINGS)
+        assert decision.action == "wait" and "backup" not in decision.reason
+    assert autorun.backup_text(early, [], SETTINGS, at("2026-12-10T12:00Z")) == (
+        "none: the lock runs save from 8:30 AM ET (7:30 AM CST)")
+
+
+def test_the_backup_line_says_what_happened_on_every_kind_of_day():
+    tips = ("2026-12-04T00:30Z", "2026-12-04T01:00Z")
+    text = lambda games, now, tries=(), s=SETTINGS: autorun.backup_text(day_state("2026-12-03", *games), list(tries),
+                                                                         s, at(now))
+    night = "2026-12-04T04:00Z"   # 11:00 PM ET: both games have tipped
+    failed = [tried(NOON, "download_failed", "backup"), tried("2026-12-03T17:15Z", "download_failed", "backup")]
+    assert text([game("1", tips[0]), game("2", tips[1])], night) == "none saved (none ran before the games tipped)"
+    assert text([game("1", tips[0]), game("2", tips[1])], night, failed) == (
+        "none saved; the last try didn't save (stats.nba.com didn't answer, 11:15 AM CST)")
+    assert text([game("1", tips[0], models=BACKED), game("2", tips[1], models=BACKED)], night) == (
+        "not needed (every game saved)")
+    one = replace(tried(NOON, "saved", "backup"), end={"saved": {"elo": 1}, "locked_at": {"elo": "2026-12-03T17:01:10Z",
+                                                                                         "margin": "2026-12-03T17:01:12Z"}})
+    partly = [game("1", tips[0], backups=BACKED), game("2", tips[1])]   # a game added after the noon backup
+    assert text(partly, "2026-12-03T17:15Z", [one]) == "1 of 2 game(s) saved at 11:01 AM CST; due now"
+    stale = [one, tried("2026-12-03T23:30Z", "stale")]   # the lock runs have ended: no backup either
+    assert text(partly, "2026-12-03T23:00Z", stale) == "1 of 2 game(s) saved at 11:01 AM CST; none today (no more " \
+                                                       "automatic tries today)"
+
+
+def test_a_missed_day_with_only_failed_backups_says_no_lock_run_started():
+    backups = [tried(NOON, "download_failed", "backup"), tried("2026-12-03T17:15Z", "download_failed", "backup")]
+    assert autorun_status.missed_why(backups) == autorun_status.NO_LOCK_RUN
+    assert autorun_status.missed_why([]) == autorun_status.NO_RUN
+
+
+def test_a_backup_counts_only_once_its_game_has_tipped(conn):
+    # Between the noon backup and the lock run, the regular save may still come: the backup isn't the game's
+    # forecast yet, anywhere (the log, the cards, the backup head-to-head).
+    graded(conn, "a", status="scheduled")   # tips at 7:30 PM ET on Dec 3
+    saved(conn, forecast.BACKUP_TABLE, "a", "margin", "2026-12-03T17:00:00Z", 0.6)
+    saved(conn, forecast.BACKUP_TABLE, "a", "margin2", "2026-12-03T17:00:30Z", 0.7)
+    before, after = at("2026-12-04T00:00Z"), at("2026-12-04T00:31Z")
+    assert forecast.prediction_log(conn, "margin", now=before).empty
+    assert list(forecast.prediction_log(conn, "margin", now=after)["backup"]) == [True]
+    assert forecast.saved_picks(conn, "2026-12-03", "margin", now=before) == {}
+    assert forecast.saved_picks(conn, "2026-12-03", "margin", now=after)["a"]["backup"] is True
+    assert forecast.head_to_head(conn, "margin", "margin2", now=before)["backup"] is None
+    assert forecast.head_to_head(conn, "margin", "margin2", now=after)["backup"]["pending"] == 1
+
+
+def test_saved_picks_follow_a_game_moved_to_another_day(conn):
+    # Saved on Dec 3, postponed to Dec 5 (same id): Dec 5's card grades the Dec 3 save, as nba log does.
+    graded(conn, "a", day="2026-12-05")
+    saved(conn, "predictions", "a", "margin", "2026-12-03T23:30:00Z", 0.6)
+    saved(conn, forecast.BACKUP_TABLE, "a", "margin", "2026-12-03T17:00:00Z", 0.9)
+    picks = forecast.saved_picks(conn, "2026-12-05", "margin", now=at("2026-12-06T12:00Z"))
+    assert (picks["a"]["home_prob"], picks["a"]["backup"]) == (0.6, False)
+    assert forecast.saved_picks(conn, "2026-12-03", "margin") == {}
+    assert list(forecast.prediction_log(conn, "margin")["home_prob"]) == [0.6]

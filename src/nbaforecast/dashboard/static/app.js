@@ -469,7 +469,7 @@ function headToHead(h) {
       + `left out because the two models saved them in different runs, more than ${allowed} minutes apart.`)}</div>`);
   }
   if (h.only_a || h.only_b)
-    lines.push(`<div>Saved by one model only, so not compared: ${esc(h.only_a)} by ${esc(h.model_a)}, ${esc(h.only_b)} by ${esc(h.model_b)}.</div>`);
+    lines.push(`<div>Saved by one model only, so not compared${h.backup_line ? ' on the regular saves' : ''}: ${esc(h.only_a)} by ${esc(h.model_a)}, ${esc(h.only_b)} by ${esc(h.model_b)}.</div>`);
   const about = rule.applies === false ? '' : ` (decided on the first ${need} shared graded games: a lower Brier; main_model is changed by hand)`;
   lines.push(`<div class="${rule.met ? 'ok' : ''}">Switch rule${esc(about)}: ${esc(rule.verdict)}</div>`);
   return lines.join('');
