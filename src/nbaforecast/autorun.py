@@ -76,8 +76,9 @@ NAP = 30                                  # sleep_until naps this many seconds a
 DNS_HOST = "stats.nba.com"
 DNS_WAIT = 120                            # seconds to wait for the network (Wi-Fi back after a wake)
 DNS_EVERY = 15
-# caffeinate's own time limit, in seconds: the longest a check can last (a 17-minute wait for
-# the window, the network wait, a 30-minute run and stopping it), plus 2 minutes
+# caffeinate's own time limit, in seconds: the longest one pass of a check can last (a 17-minute
+# wait for the window, the network wait, a 30-minute run and stopping it), plus 2 minutes. A check
+# that runs a backup and then a lock run (check) starts a caffeinate of its own for each pass.
 AWAKE_CAP = int((KEEP_AWAKE_LEAD + HARD_STOP).total_seconds()) + DNS_WAIT + KILL_GRACE + 120
 NO_CHECK_WARNING = timedelta(minutes=20)  # status turns red after this long without a check
 OFFSEASON_DAYS = 7                        # no game stored this close to D: the offseason
@@ -461,10 +462,13 @@ def backup_due(now: datetime, state: DayState, tries: list[Try], settings: AutoS
     starts = backup_opens_at(state.day, first_tip, settings)
     if opens - now <= BACKUP_LAST or opens - starts <= BACKUP_LAST:   # too close to the window, now or at its start
         return False, ""
-    if now + EARLY_CHECK < starts or now < at_hour_et(state.day, settings.earliest_hour_et):
-        return False, f"backup from {both(starts)}"
+    floor = at_hour_et(state.day, settings.earliest_hour_et)
+    if now + EARLY_CHECK < starts or now < floor:
+        first = quarter_check(max(starts - EARLY_CHECK, floor))
+        return False, f"backup from {both(starts)}" if opens - first > BACKUP_LAST else ""
     if tries and now - tries[-1].started < TRY_GAP:
-        return False, f"backup from {et(tries[-1].started + TRY_GAP)}"
+        retry = tries[-1].started + TRY_GAP
+        return False, f"backup from {et(retry)}" if opens - quarter_check(retry) > BACKUP_LAST else ""
     return True, ""
 
 
@@ -1092,6 +1096,7 @@ def check(cfg: Config, p: AutoPaths) -> None:
     for it (launchd starts no check while one is running), and the lock run mustn't wait for the
     next quarter hour."""
     if check_once(cfg, p) == BACKUP:
+        autorun_entry.touch_heartbeat(p.folder, forecast.utc_now())   # the second pass may wait 17 minutes
         check_once(cfg, p, only="lock")
 
 
@@ -1433,9 +1438,13 @@ def sleep_text(end: dict, tries: list[Try], now: datetime) -> str:
 
 def next_try(now: datetime, tries: list[Try]) -> datetime:
     """The first quarter-hour check at which another try could start (10 minutes after the last)."""
-    earliest = max(now, tries[-1].started + TRY_GAP) if tries else now
-    quarter = earliest.replace(second=0, microsecond=0)
-    while quarter < earliest or quarter.minute % 15:
+    return quarter_check(max(now, tries[-1].started + TRY_GAP) if tries else now)
+
+
+def quarter_check(moment: datetime) -> datetime:
+    """The first quarter-hour check (:00, :15, :30 or :45) at or after `moment`."""
+    quarter = moment.replace(second=0, microsecond=0)
+    while quarter < moment or quarter.minute % 15:
         quarter += timedelta(minutes=1)
     return quarter
 

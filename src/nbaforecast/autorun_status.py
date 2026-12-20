@@ -276,10 +276,10 @@ def installed_at(records: list[dict]) -> datetime | None:
 
 
 def code_skip(records: list[dict], day: date, tries: list) -> str:
-    """The git guard's reason when it skipped a lock run or refresh due today after the last of
-    them, else ''. A skipped backup doesn't count: the lock runs may still save the day."""
-    locks = autorun.lock_tries(tries)
-    last_try = locks[-1].started if locks else None
+    """The git guard's reason when it skipped a lock run or refresh due today after the last try,
+    else ''. A skipped backup doesn't count (the lock runs may still save the day), but a backup
+    that ran clears an earlier skip: it started only once the git guard passed."""
+    last_try = tries[-1].started if tries else None
     for record in reversed(records):
         if record.get("event") != "skip" or record.get("day") != day.isoformat() or record.get("kind") == autorun.BACKUP:
             continue
@@ -485,7 +485,7 @@ def first_line(view: View, job: launchd.JobState, now: datetime) -> str:
 def day_lines(cfg: Config, now: datetime, records: list[dict]) -> list[str]:
     """Today's games, each model's saves, the backup save and the tries, the next game day, and the
     last 7 game days. On a day with games the Backup line (autorun.backup_text) always shows:
-    'Backup: backup from 12:00 PM ET (11:00 AM CST)', 'Backup: 3 of 3 game(s) saved at 11:00 AM
+    'Backup: from 12:00 PM ET (11:00 AM CST)', 'Backup: 3 of 3 game(s) saved at 11:00 AM
     CST', 'Backup: off (auto.backup: false)'."""
     today = read_today(cfg, records, now)
     lines = [f"Today, {autorun.day_text(today.day)} (ET): {autorun.games_text(today.state, now)}"]

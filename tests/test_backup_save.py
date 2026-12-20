@@ -756,3 +756,39 @@ def test_saved_picks_follow_a_game_moved_to_another_day(conn):
     assert (picks["a"]["home_prob"], picks["a"]["backup"]) == (0.6, False)
     assert forecast.saved_picks(conn, "2026-12-03", "margin") == {}
     assert list(forecast.prediction_log(conn, "margin")["home_prob"]) == [0.6]
+
+
+# --- what the recheck found ---------------------------------------------------------------------------
+
+def test_the_check_writes_its_heartbeat_before_waiting_for_the_window_after_a_backup(day_of, monkeypatch):
+    # The 5:45 PM ET backup ends at 6:20; the check then waits until 6:30. Without a fresh heartbeat the status
+    # would read 'no check-in since 5:45 PM ET' (over 20 minutes) while it waits.
+    ends_at(monkeypatch, day_of, "2026-12-03T23:20Z")
+    beats, sleep = [], day_of.sleep_until
+    monkeypatch.setattr(autorun, "sleep_until",
+                        lambda moment: beats.append(autorun.last_heartbeat(autorun.paths(day_of.cfg))) or sleep(moment))
+    day_of.now = at("2026-12-03T22:45Z")
+    day_of.tick()
+    assert beats == [at("2026-12-03T23:20Z")] and [c.arg("--kind") for c in day_of.children] == ["backup", "lock"]
+
+
+def test_a_backup_that_ran_clears_an_earlier_code_skip_and_a_skipped_one_doesnt_count():
+    skip = {"event": "skip", "day": "2026-12-03", "at": "2026-12-03T16:45:00Z", "reason": "code_not_committed",
+            "kind": "lock", "detail": "uncommitted changes in config.yaml"}
+    assert autorun_status.code_skip([skip], D, []) == "uncommitted changes in config.yaml"
+    assert autorun_status.code_skip([skip], D, [tried(NOON, "saved", "backup")]) == ""   # it passed the git guard
+    skipped_backup = {**skip, "at": "2026-12-03T17:15:00Z", "kind": "backup"}
+    assert autorun_status.code_skip([skip, skipped_backup], D, []) == "uncommitted changes in config.yaml"
+    assert autorun_status.code_skip([skipped_backup], D, []) == ""
+
+
+@pytest.mark.parametrize("failed_at, now", [("2026-12-03T22:45Z", "2026-12-03T22:50Z"),    # retry from 5:55 PM ET
+                                            ("2026-12-03T22:52Z", "2026-12-03T22:55Z")])   # retry from 6:02 PM ET
+def test_no_retry_is_promised_that_no_check_could_start_in_time(failed_at, now):
+    # The window opens at 6:30 PM ET, so the last check that may start a backup is 5:45: no quarter-hour check
+    # after either retry time is more than 30 minutes before it.
+    tries = [tried(failed_at, "download_failed", "backup")]
+    decision = decide(at(now), DEC3, tries, SETTINGS)
+    assert decision.action == "wait" and "backup" not in decision.reason
+    assert autorun.backup_text(DEC3, tries, SETTINGS, at(now)).startswith(
+        "none: the lock runs save from 6:30 PM ET (5:30 PM CST); the last try didn't save")
