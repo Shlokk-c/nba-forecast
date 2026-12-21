@@ -287,13 +287,13 @@ def test_a_backup_run_sends_no_notice_whatever_its_outcome(cfg):
 def test_the_missed_notice_says_the_backup_still_has_the_lost_games(cfg):
     tip = at("2026-12-04T00:30Z")
     end = ended("tipped", tipped={"elo": 1, "margin": 1, "margin2": 1}, gaps={"elo": 1, "margin": 1, "margin2": 1})
-    holds = {m: ([tip], [tip]) for m in MODELS}
+    holds = {m: (["1"], ["1"]) for m in MODELS}   # game ids (holds_by_model)
     (kind, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:00Z"), end, [], [], lost=[tip], holds=holds)
     assert kind == "missed"
     assert text == ("Dec 3: nothing saved: the game at 7:30 PM ET (6:30 PM CST) tipped before the run could save it. "
                     "The backup saved earlier today has the game that tipped, so it is still graded.")
     two = [tip, at("2026-12-04T01:00Z")]
-    holds = {m: (two, [tip]) for m in MODELS}
+    holds = {m: (["1", "2"], ["1"]) for m in MODELS}
     (_, some), = autorun.notices_due(cfg, D, at("2026-12-04T01:30Z"), end, [], [], lost=two, holds=holds)
     assert some.endswith("The backup saved earlier today has 1 of the 2 games that tipped, so that one is still graded.")
 
@@ -304,7 +304,7 @@ def test_a_notice_that_names_elo_and_margins_games_counts_only_theirs(cfg):
     t1, t2 = at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z")
     end = ended("crashed", detail="exit code 1", tipped={"elo": 1, "margin": 1, "margin2": 2},
                 gaps={"elo": 1, "margin": 1, "margin2": 2})
-    holds = {"elo": ([t1], [t1]), "margin": ([t1], [t1]), "margin2": ([t1, t2], [t1, t2])}
+    holds = {"elo": (["1"], ["1"]), "margin": (["1"], ["1"]), "margin2": (["1", "2"], ["1", "2"])}
     (kind, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:30Z"), end, [], [], lost=[t1], holds=holds)
     assert (kind, text) == ("missed", "Dec 3: the game at 7:30 PM ET (6:30 PM CST) tipped before the run could save it "
                                       "(the run crashed). The backup saved earlier today has the game that tipped, so "
@@ -320,7 +320,7 @@ def test_holds_are_each_models_lost_games_and_what_its_own_backup_has():
     t1, t2, t3 = at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z"), at("2026-12-04T01:30Z")
     assert autorun.lost_tips(state, now, to_tip) == [t1, t2, t3]
     assert autorun.holds_by_model(state, now, to_tip, MODELS) == {
-        "elo": ([t1, t2], [t1, t2]), "margin": ([t1, t2, t3], [t1, t3]), "margin2": ([t1, t2, t3], [])}
+        "elo": (["1", "2"], ["1", "2"]), "margin": (["1", "2", "3"], ["1", "3"]), "margin2": (["1", "2", "3"], [])}
 
 
 # --- reading the database -----------------------------------------------------------------------
@@ -930,18 +930,39 @@ def test_dec_20s_holds_and_backup_sentence():
     t1, t2 = at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z")
     assert autorun.lost_tips(state, now, to_tip) == [t1]   # the required models'
     holds = autorun.holds_by_model(state, now, to_tip, MODELS)
-    assert holds == {"elo": ([t1], [t1]), "margin": ([t1], [t1]), "margin2": ([t1, t2], [t1, t2])}
+    assert holds == {"elo": (["1"], ["1"]), "margin": (["1"], ["1"]), "margin2": (["1", "2"], ["1", "2"])}
     assert autorun.backed_text(holds) == (" The backup saved earlier today has both games that tipped, so they are "
                                           "still graded.")
 
 
+def test_games_that_tip_together_count_one_by_one():
+    # Most evenings open with several games at one tip: Dec 21, 2026 had three at 7:00 PM ET and
+    # Dec 17 two. The backup sentence counts the games, not their tips.
+    tip = "2026-12-04T00:30Z"
+
+    def holds(*backed):   # both 7:30 games lost by every model; `backed` (game id, models) says whose backup has each
+        has = dict(backed)
+        state = day_state("2026-12-03", *(game(g, tip, backups=has.get(g, ())) for g in ("1", "2")))
+        return autorun.holds_by_model(state, at("2026-12-04T01:00Z"), {"1", "2"}, MODELS)
+
+    both = holds(("1", MODELS), ("2", MODELS))
+    assert both == {m: (["1", "2"], ["1", "2"]) for m in MODELS}
+    assert autorun.backed_text(both) == (" The backup saved earlier today has both games that tipped, so they are "
+                                         "still graded.")
+    # A game added to the schedule after the backup ran: the backup has only the other one.
+    assert autorun.backed_text(holds(("1", MODELS))) == (" The backup saved earlier today has 1 of the 2 games that "
+                                                         "tipped, so that one is still graded.")
+    # margin2's backup lacks one of the two that elo's and margin's have.
+    assert autorun.backed_text(holds(("1", MODELS), ("2", BACKED))) == (
+        " The backup saved earlier today has elo's and margin's, and 1 of margin2's 2, so those are still graded.")
+
+
 def test_the_backup_sentence_says_whose_when_it_has_some_models_games_and_not_others():
-    t1, t2 = at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z")
     # Dec 20 with margin2 left out of the backup: elo's and margin's lost game is still graded on theirs.
-    none = {"elo": ([t1], [t1]), "margin": ([t1], [t1]), "margin2": ([t1, t2], [])}
+    none = {"elo": (["1"], ["1"]), "margin": (["1"], ["1"]), "margin2": (["1", "2"], [])}
     assert autorun.backed_text(none) == (" The backup saved earlier today has elo's and margin's, so those are still "
                                          "graded, but not margin2's.")
-    some = {"elo": ([t1], [t1]), "margin": ([t1], [t1]), "margin2": ([t1, t2], [t2])}
+    some = {"elo": (["1"], ["1"]), "margin": (["1"], ["1"]), "margin2": (["1", "2"], ["2"])}
     assert autorun.backed_text(some) == (" The backup saved earlier today has elo's and margin's, and 1 of margin2's "
                                          "2, so those are still graded.")
 
@@ -954,17 +975,17 @@ def test_the_backup_sentence_says_whose_when_it_has_some_models_games_and_not_ot
     (3, 2, "has 2 of the 3 games that tipped, so those are still graded."),
 ])
 def test_the_backup_sentence_counts_whole_games(games, kept, tail):
-    tips = [at("2026-12-04T00:30Z") + timedelta(minutes=30 * i) for i in range(games)]
-    holds = {m: (tips, tips[:kept]) for m in MODELS}   # each game in every model's backup, or in none
+    ids = [str(i) for i in range(1, games + 1)]
+    holds = {m: (ids, ids[:kept]) for m in MODELS}   # each game in every model's backup, or in none
     assert autorun.backed_text(holds) == f" The backup saved earlier today {tail}"
-    assert autorun.backed_text({m: (tips, []) for m in MODELS}) == ""
+    assert autorun.backed_text({m: (ids, []) for m in MODELS}) == ""
     assert autorun.backed_text({}) == ""
 
 
 def test_a_warning_about_the_challengers_lost_game_says_its_backup_has_it(cfg):
     tip = at("2026-12-04T00:30Z")
     end = ended("saved", saved={"elo": 2, "margin": 2, "margin2": 1}, gaps={"margin2": 1}, tipped={"margin2": 1})
-    holds = {"margin2": ([tip], [tip])}
+    holds = {"margin2": (["1"], ["1"])}
     (kind, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:00Z"), end, [], [], lost=[], holds=holds)
     assert kind == "warning"
     assert text == ("Dec 3 saved, but margin2 missed 1 game(s) (finished after they tipped). The backup saved earlier "

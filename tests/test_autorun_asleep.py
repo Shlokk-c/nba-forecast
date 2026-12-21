@@ -53,6 +53,15 @@ def slow_models(steps, monkeypatch, until):
     monkeypatch.setattr(forecast, "run_and_lock", run_and_lock)
 
 
+def add_backups(conn, game_ids, models=("elo", "margin", "margin2")):
+    """The noon backup's rows for `game_ids`, for each of `models`."""
+    for game_id in game_ids:
+        for model in models:
+            conn.execute(f"INSERT INTO {forecast.BACKUP_TABLE} (game_id, model, locked_at_utc, game_date, "
+                         "home_team_id, away_team_id, home_prob, home_margin, settings) VALUES "
+                         "(?, ?, '2026-12-03T17:01:00Z', ?, 1, 2, 0.5, 0.0, '{}')", (game_id, model, D.isoformat()))
+
+
 def finish(steps, run_id, slept=None):
     """What the check does once the child exits: the start record it wrote first, then the end
     record and the notices. Returns the end record."""
@@ -126,11 +135,7 @@ def test_the_missed_notice_says_the_backup_has_every_models_lost_games(evening, 
     # Dec 20, 2026 in small: the Mac sleeps in the 6:30 PM ET lock run. elo and margin save at 7:45, after the 7:30
     # game tipped, and margin2 at 8:05, after the 8:00 one too. The noon backup has both games for every model.
     with closing(sqlite3.connect(evening.cfg.database)) as conn:
-        for game_id in ("0022600101", "0022600102"):
-            for model in ("elo", "margin", "margin2"):
-                conn.execute(f"INSERT INTO {forecast.BACKUP_TABLE} (game_id, model, locked_at_utc, game_date, "
-                             "home_team_id, away_team_id, home_prob, home_margin, settings) VALUES "
-                             "(?, ?, '2026-12-03T17:01:00Z', ?, 1, 2, 0.5, 0.0, '{}')", (game_id, model, D.isoformat()))
+        add_backups(conn, ("0022600101", "0022600102"))
         conn.commit()
     evening.report_at = "2026-12-03T23:15:00Z"
 
@@ -155,6 +160,26 @@ def test_the_missed_notice_says_the_backup_has_every_models_lost_games(evening, 
     assert evening.sent == ["Dec 3 saved, but elo and margin missed 1 game(s) (finished after they tipped) · margin2 "
                             "missed 2 game(s) (finished after they tipped). The Mac slept 94 of the run's 95 minutes. "
                             "The backup saved earlier today has both games that tipped, so they are still graded."]
+
+
+@pytest.mark.parametrize("backed, tail", [
+    (("0022600101", "0022600102"), "has both games that tipped, so they are still graded."),
+    (("0022600101",), "has 1 of the 2 games that tipped, so that one is still graded."),   # one added after it ran
+])
+def test_the_backup_sentence_counts_games_that_tip_together(evening, monkeypatch, backed, tail):
+    # Most evenings open with several games at one tip (Dec 21, 2026: three at 7:00 PM ET). Here the
+    # 8:00 game moves to 7:30 too, and the models finish at 7:45, after both tipped.
+    with closing(sqlite3.connect(evening.cfg.database)) as conn:
+        conn.execute("UPDATE games SET tip_utc = '2026-12-04T00:30:00Z' WHERE game_id = '0022600102'")
+        add_backups(conn, backed)
+        conn.commit()
+    evening.report_at = "2026-12-03T23:15:00Z"
+    slow_models(evening, monkeypatch, "2026-12-04T00:45Z")
+    out = evening.attempt(run_id=RUN_1)
+    assert out.gaps == out.tipped == {"elo": 2, "margin": 2, "margin2": 2}
+    finish(evening, RUN_1, slept=74)
+    assert evening.sent == ["Dec 3 saved, but elo, margin and margin2 missed 2 game(s) (finished after they tipped). "
+                            f"The Mac slept 74 of the run's 75 minutes. The backup saved earlier today {tail}"]
 
 
 def test_a_save_that_left_an_open_game_unsaved_is_required_missing_not_tipped(evening, monkeypatch):

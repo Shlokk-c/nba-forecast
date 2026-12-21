@@ -106,7 +106,7 @@ RUN_ID_FORMAT = re.compile(r"(\d{8}T\d{6}Z)-\d+")   # '20261217T235453Z-16331': 
 SAVED = "saved"
 TIPPED = "tipped"                                             # games tipped during the run, and it saved nothing
 BACKUP = "backup"                                             # the backup run's kind (lock and refresh are the others)
-RUNNING = "running"                                           # a try still going: only the status and dry run see one
+RUNNING = "running"                                           # a try still going (read_tries says who sees one)
 AUTOMATIC = "the automatic update"                            # the run lock's holder while a check runs a try
 BACKUP_ENDS = ("stale", "day_over", "checks_failed", "suspect_data")   # no more backups that day
 ENDS_THE_DAY = ("stale", "day_over")                          # the day's lock runs are over
@@ -511,8 +511,8 @@ def decide(now: datetime, state: DayState, tries: list[Try], settings: AutoSetti
     whose lock runs have ended waits; so does one that used all its tries; before the window, a
     backup save runs when backup_due says so, and otherwise the check waits; a lock run waits
     for 10 minutes after the last try started; otherwise it runs. Backups (`tries` of kind
-    'backup') count only for the 10 minutes. A try still going (only the status and the dry run
-    see one: read_tries) means wait: the check running it holds the run lock."""
+    'backup') count only for the 10 minutes. A try still going (only the status and a dry run of
+    the present see one: read_tries) means wait: the check running it holds the run lock."""
     games = open_games(state, now)
     going = running_try(tries)
     if going is not None:
@@ -774,16 +774,18 @@ def lost_tips(state: DayState, now: datetime, to_tip) -> list[datetime]:
 
 
 def holds_by_model(state: DayState, now: datetime, to_tip, models) -> dict[str, tuple[list, list]]:
-    """For each of `models` that lost games in the run: the tips of the games in `to_tip` (still to
+    """For each of `models` that lost games in the run: the ids of the games in `to_tip` (still to
     tip when it started) that tipped by `now` with no regular save from it, and of those, the ones
-    its own backup has (graded on it: forecast.prediction_log), both earliest first."""
+    its own backup has (graded on it: forecast.prediction_log), both in tip order. Ids, not tips:
+    games often share a tip, and backed_text counts games."""
     upcoming = {g.game_id for g in still_to_tip(state, now)}
-    gone = [g for g in state.games if g.game_id in set(to_tip) and g.game_id not in upcoming and g.tip is not None]
+    gone = sorted((g for g in state.games if g.game_id in set(to_tip) and g.game_id not in upcoming
+                   and g.tip is not None), key=lambda g: (g.tip, g.game_id))
     holds = {}
     for model in models:
         lost = [g for g in gone if model not in g.models]
         if lost:
-            holds[model] = (sorted(g.tip for g in lost), sorted(g.tip for g in lost if model in g.backups))
+            holds[model] = ([g.game_id for g in lost], [g.game_id for g in lost if model in g.backups])
     return holds
 
 
@@ -1421,8 +1423,9 @@ def notices_due(cfg: Config, day: date, now: datetime, end: dict, tries: list[Tr
 
 def backed_text(holds: dict) -> str:
     """The end of a notice that names games tipped without a regular save: what the backup save
-    has of them, from `holds` (holds_by_model, for the models the notice names). When each game is
-    in the backup of every model that lost it, or of none:
+    has of them, from `holds` (holds_by_model, for the models the notice names). Games count by
+    id, since several often tip at once. When each game is in the backup of every model that
+    lost it, or of none:
         ' The backup saved earlier today has the game that tipped, so it is still graded.'
         ' ... has both games that tipped, so they are still graded.' ('all 3 games')
         ' ... has 1 of the 2 games that tipped, so that one is still graded.'
@@ -1434,11 +1437,11 @@ def backed_text(holds: dict) -> str:
     holds = {m: h for m, h in holds.items() if h[0]}
     if not any(held for _, held in holds.values()):
         return ""
-    games = sorted({tip for lost, _ in holds.values() for tip in lost})
-    lost_by = {tip: {m for m, (lost, _) in holds.items() if tip in lost} for tip in games}
-    held_by = {tip: {m for m, (_, held) in holds.items() if tip in held} for tip in games}
-    if all(held_by[tip] in (set(), lost_by[tip]) for tip in games):   # whole games: count them
-        kept = sum(1 for tip in games if held_by[tip])
+    games = {game for lost, _ in holds.values() for game in lost}
+    lost_by = {game: {m for m, (lost, _) in holds.items() if game in lost} for game in games}
+    held_by = {game: {m for m, (_, held) in holds.items() if game in held} for game in games}
+    if all(held_by[game] in (set(), lost_by[game]) for game in games):   # whole games: count them
+        kept = sum(1 for game in games if held_by[game])
         if kept < len(games):
             that = "that one is" if kept == 1 else "those are"
             return (f" The backup saved earlier today has {kept} of the {len(games)} games that tipped, so {that} "
