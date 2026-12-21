@@ -84,10 +84,12 @@ class Challenger:
     later: bool = True               # it saved those after the main model (the usual way round)
     backed: int = 0                  # of `lacking`, games its own backup holds: graded on it, still
                                      # out of the head-to-head (a backup never pairs with a regular save)
+    ungraded: int = 0                # games that tipped graded for elo and the main model on their backups
+                                     # (no regular save), of which it has no forecast at all
 
     @property
     def short(self) -> bool:
-        return bool(self.lacking or self.apart)
+        return bool(self.lacking or self.apart or self.ungraded)
 
 
 @dataclass
@@ -222,7 +224,7 @@ def read_today(cfg: Config, records: list[dict], now: datetime, holder: dict | N
                      if g.game_id in backup_locks.get(m, {})), default=None)
     tries = autorun.read_tries(records, day, holder)
     saved_at = max((t for model in state.required for t in locks.get(model, {}).values()), default=None)
-    challenger = challenger_on(cfg, state, locks, installed, autorun.run_intervals(records))
+    challenger = challenger_on(cfg, state, locks, installed, autorun.run_intervals(records), now)
     shown = dict.fromkeys([*state.required, *([challenger.model] if challenger else [])])
     saves = [(m, len(locks.get(m, {})), max(locks.get(m, {}).values(), default=None)) for m in shown]
     return Today(day, state, autorun.open_games(state, now), len(done), len(missed), tries, saved_at,
@@ -252,10 +254,12 @@ def challenger_name(cfg: Config) -> str | None:
 
 
 def challenger_on(cfg: Config, state: autorun.DayState, locks: dict, installed: datetime | None,
-                  runs=()) -> Challenger | None:
+                  runs=(), now: datetime | None = None) -> Challenger | None:
     """The challenger's saves on D next to elo's and the main model's (None when it's turned off).
     The same-run test is the head-to-head's (forecast.same_run), game by game: within 15 minutes,
-    or both inside one of `runs`, the automatic runs' (start, end) times."""
+    or both inside one of `runs`, the automatic runs' (start, end) times. With `now`, the games
+    that tipped graded for the others on their backups and that it has no forecast of are counted
+    too (`ungraded`), so today agrees with Last game days."""
     model = challenger_name(cfg)
     if model is None:
         return None
@@ -265,6 +269,10 @@ def challenger_on(cfg: Config, state: autorun.DayState, locks: dict, installed: 
                and installed is not None and g.tip > installed]
     lacking = [g for g in counted if model not in g.models]
     backed = [g for g in lacking if model in g.backups]
+    ungraded = [] if now is None else [g for g in state.games if g.tip is not None and installed is not None
+                                       and installed < g.tip <= now and not set(state.required) <= g.models
+                                       and set(state.required) <= g.models | g.backups
+                                       and model not in g.models | g.backups]
     tipped = [g for g in lacking if newest is not None and g.tip <= newest]
     pairs = [(main[g.game_id], own[g.game_id]) for g in counted if g.game_id in own and g.game_id in main]
     same = forecast.same_run(pd.Series([a for a, _ in pairs], dtype="datetime64[ns, UTC]"),
@@ -272,7 +280,7 @@ def challenger_on(cfg: Config, state: autorun.DayState, locks: dict, installed: 
     apart = [b - a for (a, b), together in zip(pairs, same) if not together]
     later = max(apart, key=abs) > timedelta(0) if apart else True
     return Challenger(model, cfg.main_model, len(own), newest, len(lacking), len(tipped), len(apart), later,
-                      len(backed))
+                      len(backed), len(ungraded))
 
 
 def installed_at(records: list[dict]) -> datetime | None:
@@ -361,7 +369,7 @@ def backed_view(t: Today, d: str, facts: dict) -> View:
 def challenger_text(ch: Challenger, games: int) -> str:
     """The end of the dashboard row: 'margin2 4/6', or 'margin2 late' when it saved every game
     but too long after the main model for the head-to-head."""
-    if ch.lacking:
+    if ch.lacking or ch.ungraded:
         return f"{ch.model} {ch.saved}/{games}"
     return f"{ch.model if ch.later else ch.main} late"
 
@@ -369,9 +377,11 @@ def challenger_text(ch: Challenger, games: int) -> str:
 def challenger_line(ch: Challenger, games: int) -> str:
     """'; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it saved), in another run, more than
     15 min after margin, so those 4 are left out of the head-to-head'. (Dec 13, 2026's 4 were saved in
-    the same run as margin's, so they count.) When its own backup holds games it didn't save, the
-    line ends '; its backup has that game, so it is still graded' (Dec 20, 2026: elo and margin saved 9
-    of 10 and margin2 8, and the noon backup had the game margin2 lacked)."""
+    the same run as margin's, so they count.) When its own backup holds games the main model saved
+    and it didn't, the line ends '; its backup has the game margin saved and it didn't, so it is still
+    graded' (Dec 20, 2026: elo and margin saved 9 of 10 and margin2 8, and the noon backup had the game
+    margin2 lacked). A game graded for the others on their backups that it has no forecast of at all
+    ends it with '; it has no forecast of the game graded on the others' backup'."""
     line = (f"; {ch.model} saved {ch.saved} of {games} at {autorun.local(ch.saved_at)}" if ch.saved_at
             else f"; {ch.model} saved none")
     if ch.tipped:
@@ -382,12 +392,16 @@ def challenger_line(ch: Challenger, games: int) -> str:
             line += f", {when}, so {'it is' if ch.apart == 1 else f'those {ch.apart} are'} left out of the head-to-head"
         else:
             line += f"; {ch.apart} of them {when}, so left out of the head-to-head"
-    if ch.backed == ch.lacking and ch.backed:
-        held = "that game, so it is" if ch.backed == 1 else f"those {ch.backed} games, so they are"
-        line += f"; its backup has {held} still graded"
+    which = "the game" if ch.lacking == 1 else f"the {ch.lacking} games"
+    if ch.backed and ch.backed == ch.lacking:
+        line += f"; its backup has {which} {ch.main} saved and it didn't, so " \
+                + ("it is" if ch.backed == 1 else "they are") + " still graded"
     elif ch.backed:
-        line += (f"; its backup has {ch.backed} of the {ch.lacking} games it didn't save, so "
+        line += (f"; its backup has {ch.backed} of {which} {ch.main} saved and it didn't, so "
                  + ("that one is" if ch.backed == 1 else "those are") + " still graded")
+    if ch.ungraded:
+        line += "; it has no forecast of " + ("the game" if ch.ungraded == 1 else f"the {ch.ungraded} games") \
+                + " graded on the others' backup"
     return line
 
 
@@ -578,19 +592,22 @@ def span_text(span: timedelta) -> str:
 
 def next_day_line(conn, cfg: Config, day: date, now: datetime) -> str:
     """'Next: Fri Dec 4 · 2 game(s) · backup from 12:00 PM ET (11:00 AM CST) · runs from 6:00 PM ET
-    (5:00 PM CST)': the backup's start comes from autorun.backup_due, so it is left out when the
-    backup is off or can't run that day (within 30 minutes of the window, as on Christmas 2026)."""
+    (5:00 PM CST)'. The day is read as its own checks will read it, from its midnight ET, so a game
+    at the NBA's 12:00 AM ET placeholder time counts as tipped. The backup's start comes from
+    autorun.backup_due, so it is left out when the backup is off or can't run that day (within 30
+    minutes of the window: a first tip at 9:30 AM ET or earlier)."""
     row = conn.execute("SELECT MIN(game_date) FROM games WHERE game_date > ?", (day.isoformat(),)).fetchone()
     if not row or not row[0]:
         return "Next: no game day stored yet"
     next_day = date.fromisoformat(row[0])
     state = autorun.read_day(conn, cfg, next_day)
-    games = autorun.open_games(state, now)
+    moment = max(now, autorun.at_hour_et(next_day, 0))
+    games = autorun.open_games(state, moment)
     if not games:
         return f"Next: {autorun.day_text(next_day)} · {len(state.games)} game(s)"
     first_tip = min(g.tip for g in games)
     opens = autorun.window_opens_at(next_day, first_tip, cfg.auto)
-    _, note = autorun.backup_due(now, state, [], cfg.auto, first_tip, opens)
+    _, note = autorun.backup_due(moment, state, [], cfg.auto, first_tip, opens)
     backup = f" · {note}" if note.startswith("backup from") else ""
     return (f"Next: {autorun.day_text(next_day)} · {len(state.games)} game(s){backup} · runs from "
             f"{autorun.both(opens)}")
@@ -599,7 +616,8 @@ def next_day_line(conn, cfg: Config, day: date, now: datetime) -> str:
 def recent_days(conn, cfg: Config, day: date, installed: datetime | None, records: list[dict] = ()) -> str:
     """'Last game days: Dec 13 6/6 (margin2 4/6) · Dec 12 7/8 · before install: Dec 10 0/13, Dec 8 0/2':
     per game day, the games graded for every required model (game_days), plus the challenger's
-    count on a day it saved fewer. The days before the job was installed come last, together."""
+    count on a day it has fewer graded (its own backups count for it), or how many it needed the
+    backup for when that's more than the others did. The days before the install come last."""
     return game_days(conn, cfg, day, installed, records)[0]
 
 

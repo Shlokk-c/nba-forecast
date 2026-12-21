@@ -1373,7 +1373,7 @@ def auto_run(dry_run: bool = typer.Option(False, "--dry-run", help="Print what a
     except ValueError:
         console.print(f"[red]--at must be an ISO time such as 2026-12-04T23:00:00Z, not {escape(at)}.[/]")
         raise typer.Exit(2)
-    lines = autorun.explain(load_config(), moment)
+    lines = autorun.explain(load_config(), moment, live=at is None)   # the run lock speaks only for now
     if not zoned:   # say so next to the time it gave, before 'Nothing is downloaded...'
         first, dot, rest = lines[0].partition(". ")
         lines[0] = f"{first} {NO_ZONE}{dot}{rest}" if dot else f"{lines[0]} {NO_ZONE}"

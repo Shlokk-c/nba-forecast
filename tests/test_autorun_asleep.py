@@ -154,7 +154,7 @@ def test_the_missed_notice_says_the_backup_has_every_models_lost_games(evening, 
     finish(evening, RUN_1, slept=94)
     assert evening.sent == ["Dec 3 saved, but elo and margin missed 1 game(s) (finished after they tipped) · margin2 "
                             "missed 2 game(s) (finished after they tipped). The Mac slept 94 of the run's 95 minutes. "
-                            "The backup saved earlier today has both games, so they are still graded."]
+                            "The backup saved earlier today has both games that tipped, so they are still graded."]
 
 
 def test_a_save_that_left_an_open_game_unsaved_is_required_missing_not_tipped(evening, monkeypatch):

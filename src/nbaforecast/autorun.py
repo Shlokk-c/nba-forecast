@@ -381,8 +381,9 @@ def read_tries(records: list[dict], day: date, holder: dict | None = None) -> li
     A start record with no end record is a run that was cut off ('interrupted'), except the one
     still going: with `holder` (lock_holder), the newest start record with no end, when the
     automatic update holds the run lock and took it before that record was written, is 'running'.
-    Only the status and the dry run pass a holder: a check never decides while another holds the
-    lock (launchd starts no second check, and a check run by hand finds it busy)."""
+    Only the status and a dry run of the present pass a holder. launchd starts no check while one
+    is running; a check run by hand (nba auto run) still decides without it, and then finds the
+    lock busy and records a skip, as before."""
     ends = {r.get("run_id"): r for r in records if r.get("event") == "end"}
     since = parse_stamp(holder.get("since")) if holder and holder.get("holder") == AUTOMATIC else None
     going = None
@@ -764,24 +765,26 @@ def count_lost(run: Run, result: Outcome) -> Outcome:
     return result
 
 
-def lost_tips(state: DayState, now: datetime, to_tip, models=None) -> list[datetime]:
+def lost_tips(state: DayState, now: datetime, to_tip) -> list[datetime]:
     """The tips of the games in `to_tip` (still to tip when the run started) that have tipped
-    by `now` without a forecast from every one of `models` (the required models when None),
-    earliest first."""
-    wanted = set(state.required if models is None else models)
+    by `now` without a forecast from every required model, earliest first."""
     upcoming = {g.game_id for g in still_to_tip(state, now)}
     return sorted(g.tip for g in state.games if g.game_id in set(to_tip) and g.game_id not in upcoming
-                  and g.tip is not None and not wanted <= g.models)
+                  and g.tip is not None and not set(state.required) <= g.models)
 
 
-def backed_tips(state: DayState, now: datetime, to_tip, models=None) -> list[datetime]:
-    """Of lost_tips' games for the same `models`, the tips of those the backup save holds for every
-    one of them that has no regular save of them: they are still graded (forecast.prediction_log
-    grades each model on its own backup), earliest first."""
-    wanted = set(state.required if models is None else models)
+def holds_by_model(state: DayState, now: datetime, to_tip, models) -> dict[str, tuple[list, list]]:
+    """For each of `models` that lost games in the run: the tips of the games in `to_tip` (still to
+    tip when it started) that tipped by `now` with no regular save from it, and of those, the ones
+    its own backup has (graded on it: forecast.prediction_log), both earliest first."""
     upcoming = {g.game_id for g in still_to_tip(state, now)}
-    return sorted(g.tip for g in state.games if g.game_id in set(to_tip) and g.game_id not in upcoming
-                  and g.tip is not None and not wanted <= g.models and wanted <= g.models | g.backups)
+    gone = [g for g in state.games if g.game_id in set(to_tip) and g.game_id not in upcoming and g.tip is not None]
+    holds = {}
+    for model in models:
+        lost = [g for g in gone if model not in g.models]
+        if lost:
+            holds[model] = (sorted(g.tip for g in lost), sorted(g.tip for g in lost if model in g.backups))
+    return holds
 
 
 def tip_games(tips: list[datetime]) -> str:
@@ -1276,8 +1279,7 @@ def finish_try(cfg, p, day, decision, run_id, commit, result) -> None:
         began = started_at(p, run_id)
         to_tip = ids_still_to_tip(state, began) if began and decision.action == "lock" else set()
         names = watched_models(cfg)   # every model a notice may name, the challenger too
-        lost = lost_tips(state, now, to_tip)
-        missed, backed = lost_tips(state, now, to_tip, names), backed_tips(state, now, to_tip, names)
+        lost, holds = lost_tips(state, now, to_tip), holds_by_model(state, now, to_tip, names)
         if to_tip and "gaps" not in result:   # the child left no count (it crashed or was stopped): count here
             upcoming = missing_by_model(state, now, names)
             tipped = {m: n - upcoming[m] for m, n in missing_by_model(state, now, names, to_tip).items()
@@ -1285,7 +1287,7 @@ def finish_try(cfg, p, day, decision, run_id, commit, result) -> None:
             if tipped:
                 result = {**result, "gaps": {m: tipped.get(m, 0) for m in names}, "tipped": tipped}
     except Exception as error:
-        lost, missed, backed = [], [], []
+        lost, holds = [], {}
         log_line(p, day, f"Couldn't count the games that tipped during the run ({type(error).__name__}: {error}).")
     keys = ("outcome", "detail", "saved", "locked_at", "gaps", "tipped", "skipped", "report", "report_current",
             "requests", "seconds", "slept")
@@ -1294,8 +1296,7 @@ def finish_try(cfg, p, day, decision, run_id, commit, result) -> None:
     autorun_entry.append_record(p.runs, end)
     log_line(p, day, f"--- {local(now)}: {end['outcome']}" + (f" ({end['detail']})" if end.get("detail") else ""))
     tries = read_tries(autorun_entry.read_records(p.runs), day)
-    for kind, text in notices_due(cfg, day, now, end, tries, [g.tip for g in games], lost=lost, backed=backed,
-                                  missed=missed):
+    for kind, text in notices_due(cfg, day, now, end, tries, [g.tip for g in games], lost=lost, holds=holds):
         send_notice(cfg, p, kind, day, text)
 
 
@@ -1366,14 +1367,13 @@ def delete_old_logs(p: AutoPaths, today: date) -> None:
 
 def notices_due(cfg: Config, day: date, now: datetime, end: dict, tries: list[Try],
                 open_tips: list[datetime], lost: list[datetime] = (),
-                backed: list[datetime] = (), missed: list[datetime] | None = None) -> list[tuple[str, str]]:
+                holds: dict | None = None) -> list[tuple[str, str]]:
     """The notices one finished try calls for, as (kind, text). `open_tips` are the tips of D's
     games still open after it, `lost` those of the games that tipped during it without a forecast
-    from elo or the main model, `missed` those without one from any model a notice names (the
-    challenger too; `lost` when None), and `backed` those of `missed` the backup save holds for
-    every model that lacks them: a notice that names missed games says they're still graded. A
-    backup run sends none. Each kind still goes out at most once per Eastern day (send_notice). A
-    normal day sends none:
+    from elo or the main model, and `holds` (holds_by_model) what each model lost and what of it
+    its own backup has: a notice that names lost games says which the backup keeps graded
+    (backed_text). A backup run sends none. Each kind still goes out at most once per Eastern day
+    (send_notice). A normal day sends none:
     - stale: nothing can be saved until a missing final score comes in;
     - missed: games tipped during the run without a forecast from elo or the main model (the Mac
       slept through it, most often), naming every model that missed games: at once, so the owner
@@ -1394,12 +1394,12 @@ def notices_due(cfg: Config, day: date, now: datetime, end: dict, tries: list[Tr
         return [("stale", f"Nothing saved for {short_date(day)}: {detail}.")]
     lost_games = any((end.get("tipped") or {}).get(m) for m in required_models(cfg))
     saved_some = any((end.get("saved") or {}).values())
-    missed = lost if missed is None else missed
+    holds = holds or {}
     if outcome == SAVED:
         warning = saved_warning(cfg, day, end, tries, now)
         if not warning:
             return []
-        tail = backed_text(missed, backed) if any((end.get("gaps") or {}).values()) else ""   # games it names
+        tail = backed_text(holds) if any((end.get("gaps") or {}).values()) else ""   # it names lost games
         return [("missed" if lost_games else "warning", warning + tail)]
     not_saved = []
     if outcome not in NO_NOTICE and open_tips:   # with nothing left open: saved after all, or tipped off
@@ -1412,24 +1412,46 @@ def notices_due(cfg: Config, day: date, now: datetime, end: dict, tries: list[Tr
         return not_saved
     still_open = open_tips if not not_saved else []   # a not_saved notice already says what to do next
     text = saved_some and partly_saved_text(cfg, day, now, end, tries, still_open)
-    text = text or nothing_saved_text(cfg, day, now, end, tries, lost, still_open)
-    return [("missed", text + backed_text(missed, backed))] + not_saved
+    if text:   # it names each model's lost games (saved_warning)
+        return [("missed", text + backed_text(holds))] + not_saved
+    required = {m: h for m, h in holds.items() if m in required_models(cfg)}   # it names elo's and margin's games
+    return [("missed", nothing_saved_text(cfg, day, now, end, tries, lost, still_open) + backed_text(required))] \
+        + not_saved
 
 
-def backed_text(missed: list[datetime], backed: list[datetime]) -> str:
-    """The end of a notice that names missed games, when the backup save holds them for every model
-    that lacks them: ' The backup saved earlier today has that game, so it is still graded.', '...
-    has both games, so they are...', '... has all 3 games, ...', or '... has 1 of the 2 games, so
-    that one is still graded.' ('' when it has none). Dec 20, 2026: elo and margin missed 1 game
-    and margin2 2, all in the noon backup: 'has both games'."""
-    if not backed:
+def backed_text(holds: dict) -> str:
+    """The end of a notice that names games tipped without a regular save: what the backup save
+    has of them, from `holds` (holds_by_model, for the models the notice names). When each game is
+    in the backup of every model that lost it, or of none:
+        ' The backup saved earlier today has the game that tipped, so it is still graded.'
+        ' ... has both games that tipped, so they are still graded.' ('all 3 games')
+        ' ... has 1 of the 2 games that tipped, so that one is still graded.'
+    and when it has some models' and not others', whose: ' The backup saved earlier today has
+    elo's and margin's, so those are still graded, but not margin2's.' ('' when it has none).
+    Only games that tipped count, so a model's gap the backup can't mend (a game it skipped that
+    hasn't tipped) never makes the count disagree. Dec 20, 2026: elo and margin lost the 3:00 PM
+    ET game and margin2 the 3:30 one too, all in the noon backup: 'has both games that tipped'."""
+    holds = {m: h for m, h in holds.items() if h[0]}
+    if not any(held for _, held in holds.values()):
         return ""
-    if len(backed) < len(missed):
-        that = "that one is" if len(backed) == 1 else "those are"
-        return f" The backup saved earlier today has {len(backed)} of the {len(missed)} games, so {that} still graded."
-    games = ("that game, so it is" if len(backed) == 1 else
-             "both games, so they are" if len(backed) == 2 else f"all {len(backed)} games, so they are")
-    return f" The backup saved earlier today has {games} still graded."
+    games = sorted({tip for lost, _ in holds.values() for tip in lost})
+    lost_by = {tip: {m for m, (lost, _) in holds.items() if tip in lost} for tip in games}
+    held_by = {tip: {m for m, (_, held) in holds.items() if tip in held} for tip in games}
+    if all(held_by[tip] in (set(), lost_by[tip]) for tip in games):   # whole games: count them
+        kept = sum(1 for tip in games if held_by[tip])
+        if kept < len(games):
+            that = "that one is" if kept == 1 else "those are"
+            return (f" The backup saved earlier today has {kept} of the {len(games)} games that tipped, so {that} "
+                    "still graded.")
+        which = ("the game that tipped, so it is" if kept == 1 else
+                 "both games that tipped, so they are" if kept == 2 else f"all {kept} games that tipped, so they are")
+        return f" The backup saved earlier today has {which} still graded."
+    whole = [m for m, (lost, held) in holds.items() if held and len(held) == len(lost)]
+    parts = [joined([f"{m}'s" for m in whole])] if whole else []
+    parts += [f"{len(held)} of {m}'s {len(lost)}" for m, (lost, held) in holds.items() if 0 < len(held) < len(lost)]
+    without = [f"{m}'s" for m, (_, held) in holds.items() if not held]
+    return (f" The backup saved earlier today has {', and '.join(parts)}, so those are still graded"
+            + (f", but not {joined(without)}" if without else "") + ".")
 
 
 def partly_saved_text(cfg: Config, day: date, now: datetime, end: dict, tries: list[Try],
@@ -1738,15 +1760,17 @@ def run_check(dry_run: bool = False, at: datetime | None = None) -> int:
     now), with no download, no write and no child."""
     cfg = load_config()
     if dry_run:
-        for line in explain(cfg, at or forecast.utc_now()):
+        for line in explain(cfg, at or forecast.utc_now(), live=at is None):
             print(line)
         return 0
     signal.signal(signal.SIGTERM, stop_on_sigterm)
     return tick(cfg)
 
 
-def explain(cfg: Config, now: datetime) -> list[str]:
-    """The dry run: what a check at `now` would decide, and why, in a few lines."""
+def explain(cfg: Config, now: datetime, live: bool = False) -> list[str]:
+    """The dry run: what a check at `now` would decide, and why, in a few lines. `live` for a dry
+    run of the present moment (no --at): only then does a try still going read 'running' (the run
+    lock says who holds it now, nothing about another moment)."""
     day = forecast.eastern_today(now)
     lines = [f"Dry run at {et(now)} on {day_text(day)} ({local(now)}). Nothing is downloaded, written or started."]
     try:
@@ -1758,7 +1782,7 @@ def explain(cfg: Config, now: datetime) -> list[str]:
     except sqlite3.OperationalError as error:
         return lines + [f"Can't read the database ({error}), so a check would skip."]
     p = paths(cfg)
-    tries = read_tries(autorun_entry.read_records(p.runs), day, lock_holder(p.lock))   # a try still going: 'running'
+    tries = read_tries(autorun_entry.read_records(p.runs), day, lock_holder(p.lock) if live else None)
     decision = decide(now, state, tries, cfg.auto)
     lines += [f"Today (ET): {day_text(day)} · {games_text(state, now)}",
               f"Tries today: {tries_text(tries, cfg.auto)}",

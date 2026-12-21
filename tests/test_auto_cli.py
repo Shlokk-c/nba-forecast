@@ -368,9 +368,13 @@ def test_auto_run_dry_run_says_when_at_gave_no_zone(at, zoned, nba, monkeypatch)
 
 
 def test_the_no_zone_note_ends_a_first_line_with_no_sentence_break(nba, monkeypatch):
-    monkeypatch.setattr(autorun, "explain", lambda cfg, moment: [f"Dry run at {moment:%H:%M %Z}", "Decision: wait."])
+    lives = []
+    monkeypatch.setattr(autorun, "explain", lambda cfg, moment, live=False: lives.append(live)
+                        or [f"Dry run at {moment:%H:%M %Z}", "Decision: wait."])
     out = nba("auto", "run", "--dry-run", "--at", "2024-02-15T22:30")
     assert out.output.splitlines() == ["Dry run at 22:30 UTC (no zone given: read as UTC)", "Decision: wait."]
+    # Only a dry run of the present reads the run lock: who holds it now says nothing about another moment.
+    assert nba("auto", "run", "--dry-run").exit_code == 0 and lives == [False, True]
 
 
 def test_auto_run_without_dry_run_is_one_check_as_launchd_runs_it(nba, monkeypatch):

@@ -287,24 +287,40 @@ def test_a_backup_run_sends_no_notice_whatever_its_outcome(cfg):
 def test_the_missed_notice_says_the_backup_still_has_the_lost_games(cfg):
     tip = at("2026-12-04T00:30Z")
     end = ended("tipped", tipped={"elo": 1, "margin": 1, "margin2": 1}, gaps={"elo": 1, "margin": 1, "margin2": 1})
-    (kind, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:00Z"), end, [], [], lost=[tip], backed=[tip])
+    holds = {m: ([tip], [tip]) for m in MODELS}
+    (kind, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:00Z"), end, [], [], lost=[tip], holds=holds)
     assert kind == "missed"
     assert text == ("Dec 3: nothing saved: the game at 7:30 PM ET (6:30 PM CST) tipped before the run could save it. "
-                    "The backup saved earlier today has that game, so it is still graded.")
+                    "The backup saved earlier today has the game that tipped, so it is still graded.")
     two = [tip, at("2026-12-04T01:00Z")]
-    (_, some), = autorun.notices_due(cfg, D, at("2026-12-04T01:30Z"), end, [], [], lost=two, backed=[tip])
-    assert some.endswith("The backup saved earlier today has 1 of the 2 games, so that one is still graded.")
+    holds = {m: (two, [tip]) for m in MODELS}
+    (_, some), = autorun.notices_due(cfg, D, at("2026-12-04T01:30Z"), end, [], [], lost=two, holds=holds)
+    assert some.endswith("The backup saved earlier today has 1 of the 2 games that tipped, so that one is still graded.")
 
 
-def test_backed_tips_are_lost_games_the_backup_holds_for_every_required_model():
+def test_a_notice_that_names_elo_and_margins_games_counts_only_theirs(cfg):
+    # A crashed run: the check counted the gaps itself, and nothing_saved_text names the game elo and margin lost.
+    # margin2 lost the 8:00 game too, but the notice doesn't name it, so the backup sentence leaves it out.
+    t1, t2 = at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z")
+    end = ended("crashed", detail="exit code 1", tipped={"elo": 1, "margin": 1, "margin2": 2},
+                gaps={"elo": 1, "margin": 1, "margin2": 2})
+    holds = {"elo": ([t1], [t1]), "margin": ([t1], [t1]), "margin2": ([t1, t2], [t1, t2])}
+    (kind, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:30Z"), end, [], [], lost=[t1], holds=holds)
+    assert (kind, text) == ("missed", "Dec 3: the game at 7:30 PM ET (6:30 PM CST) tipped before the run could save it "
+                                      "(the run crashed). The backup saved earlier today has the game that tipped, so "
+                                      "it is still graded.")
+
+
+def test_holds_are_each_models_lost_games_and_what_its_own_backup_has():
     state = day_state("2026-12-03", game("1", "2026-12-04T00:30Z", backups=BACKED),
                       game("2", "2026-12-04T01:00Z", backups=("elo",)),
                       game("3", "2026-12-04T01:30Z", models=("elo",), backups=("margin",)))
     to_tip = {"1", "2", "3"}
     now = at("2026-12-04T02:00Z")
-    assert autorun.lost_tips(state, now, to_tip) == [at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z"),
-                                                     at("2026-12-04T01:30Z")]
-    assert autorun.backed_tips(state, now, to_tip) == [at("2026-12-04T00:30Z"), at("2026-12-04T01:30Z")]
+    t1, t2, t3 = at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z"), at("2026-12-04T01:30Z")
+    assert autorun.lost_tips(state, now, to_tip) == [t1, t2, t3]
+    assert autorun.holds_by_model(state, now, to_tip, MODELS) == {
+        "elo": ([t1, t2], [t1, t2]), "margin": ([t1, t2, t3], [t1, t3]), "margin2": ([t1, t2, t3], [])}
 
 
 # --- reading the database -----------------------------------------------------------------------
@@ -825,6 +841,12 @@ def test_a_try_still_going_reads_running_only_while_the_automatic_update_holds_t
     # Only the newest start can be going: an older one with no end record was cut off.
     second = start("l1", "2026-12-03T23:30:05Z", kind="lock")
     assert outcomes([first, second], {**holder, "since": "2026-12-03T23:30:00Z"}) == ["interrupted", "running"]
+    # The usual case: both stamped to the second, in the same one (Dec 21, 2026's lock and start: 17:13:18Z).
+    assert outcomes([start("b2", "2026-12-03T17:00:00Z")], holder) == ["running"]
+    # A holder with no readable since tells nothing, and a run going for another Eastern day isn't one of D's.
+    assert outcomes([first], {"holder": autorun.AUTOMATIC, "pid": 1}) == ["interrupted"]
+    tomorrow = start("x1", "2026-12-04T05:00:05Z", day="2026-12-04")
+    assert outcomes([first, tomorrow], {**holder, "since": "2026-12-04T05:00:00Z"}) == ["interrupted"]
 
 
 def test_a_check_decides_wait_while_a_try_is_still_going():
@@ -857,8 +879,10 @@ def test_the_status_and_dry_run_show_a_backup_still_going(slate, guard_passes, m
     monkeypatch.setattr(forecast, "utc_now", lambda: at(NOON))   # when the check took the lock
     with autorun.run_lock(p.lock, autorun.AUTOMATIC, wait=False):
         view, _, _, lines = status_at(slate, "2026-12-03T17:25Z")
-        dry = autorun.explain(slate, at("2026-12-03T17:25Z"))
+        dry = autorun.explain(slate, at("2026-12-03T17:25Z"), live=True)
+        later = autorun.explain(slate, at("2026-12-03T23:30Z"))   # --at another moment: the lock says nothing of it
     assert view.text == "running since 12:00 PM ET"
+    assert "Decision: lock. 2 open; first tip 7:30 PM ET; lock run 1 of 4." in later
     assert lines[2:4] == ["  Backup: running since 11:00 AM CST", "  Tries: none yet (at most 4 a day)"]
     assert "Backup today: running since 11:00 AM CST" in dry
     assert "Decision: wait. 2 open; first tip 7:30 PM ET; a backup run has been going since 12:00 PM ET." in dry
@@ -873,7 +897,7 @@ def test_the_tries_line_says_a_lock_run_is_running(slate, guard_passes, monkeypa
     monkeypatch.setattr(forecast, "utc_now", lambda: at("2026-12-03T23:30Z"))
     with autorun.run_lock(p.lock, autorun.AUTOMATIC, wait=False):
         lines = status_at(slate, "2026-12-03T23:40Z")[3]
-        dry = autorun.explain(slate, at("2026-12-03T23:40Z"))
+        dry = autorun.explain(slate, at("2026-12-03T23:40Z"), live=True)
     assert "  Tries: 1 of 4 · 5:30 PM CST lock running" in lines
     assert "Tries today: 1 of 4: lock at 5:30 PM CST running" in dry
 
@@ -898,43 +922,56 @@ def test_the_next_line_gives_the_backup_time_too(slate):
             "Next: Thu Dec 3 · 2 game(s) · runs from 6:30 PM ET (5:30 PM CST)")
 
 
-def test_lost_and_backed_tips_count_the_challenger_when_asked():
+def test_dec_20s_holds_and_backup_sentence():
     # Dec 20, 2026 in small: no regular save of the 7:30 game, and only elo's and margin's of the 8:00 one.
     state = day_state("2026-12-03", game("1", "2026-12-04T00:30Z", backups=MODELS),
                       game("2", "2026-12-04T01:00Z", models=BACKED, backups=MODELS))
     to_tip, now = {"1", "2"}, at("2026-12-04T02:00Z")
-    assert autorun.lost_tips(state, now, to_tip) == [at("2026-12-04T00:30Z")]   # the required models only
-    assert autorun.lost_tips(state, now, to_tip, MODELS) == [at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z")]
-    assert autorun.backed_tips(state, now, to_tip, MODELS) == [at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z")]
-    without = day_state("2026-12-03", game("1", "2026-12-04T00:30Z", backups=MODELS),
-                        game("2", "2026-12-04T01:00Z", models=BACKED, backups=BACKED))   # no margin2 backup of it
-    assert autorun.backed_tips(without, now, to_tip, MODELS) == [at("2026-12-04T00:30Z")]
+    t1, t2 = at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z")
+    assert autorun.lost_tips(state, now, to_tip) == [t1]   # the required models'
+    holds = autorun.holds_by_model(state, now, to_tip, MODELS)
+    assert holds == {"elo": ([t1], [t1]), "margin": ([t1], [t1]), "margin2": ([t1, t2], [t1, t2])}
+    assert autorun.backed_text(holds) == (" The backup saved earlier today has both games that tipped, so they are "
+                                          "still graded.")
 
 
-@pytest.mark.parametrize("missed, backed, tail", [
-    (1, 1, "The backup saved earlier today has that game, so it is still graded."),
-    (2, 2, "The backup saved earlier today has both games, so they are still graded."),
-    (3, 3, "The backup saved earlier today has all 3 games, so they are still graded."),
-    (2, 1, "The backup saved earlier today has 1 of the 2 games, so that one is still graded."),
-    (3, 2, "The backup saved earlier today has 2 of the 3 games, so those are still graded."),
+def test_the_backup_sentence_says_whose_when_it_has_some_models_games_and_not_others():
+    t1, t2 = at("2026-12-04T00:30Z"), at("2026-12-04T01:00Z")
+    # Dec 20 with margin2 left out of the backup: elo's and margin's lost game is still graded on theirs.
+    none = {"elo": ([t1], [t1]), "margin": ([t1], [t1]), "margin2": ([t1, t2], [])}
+    assert autorun.backed_text(none) == (" The backup saved earlier today has elo's and margin's, so those are still "
+                                         "graded, but not margin2's.")
+    some = {"elo": ([t1], [t1]), "margin": ([t1], [t1]), "margin2": ([t1, t2], [t2])}
+    assert autorun.backed_text(some) == (" The backup saved earlier today has elo's and margin's, and 1 of margin2's "
+                                         "2, so those are still graded.")
+
+
+@pytest.mark.parametrize("games, kept, tail", [
+    (1, 1, "has the game that tipped, so it is still graded."),
+    (2, 2, "has both games that tipped, so they are still graded."),
+    (3, 3, "has all 3 games that tipped, so they are still graded."),
+    (2, 1, "has 1 of the 2 games that tipped, so that one is still graded."),
+    (3, 2, "has 2 of the 3 games that tipped, so those are still graded."),
 ])
-def test_the_backed_sentence_counts_the_games(missed, backed, tail):
-    tips = [at("2026-12-04T00:30Z") + timedelta(minutes=30 * i) for i in range(missed)]
-    assert autorun.backed_text(tips, tips[:backed]) == f" {tail}"
-    assert autorun.backed_text(tips, []) == ""
+def test_the_backup_sentence_counts_whole_games(games, kept, tail):
+    tips = [at("2026-12-04T00:30Z") + timedelta(minutes=30 * i) for i in range(games)]
+    holds = {m: (tips, tips[:kept]) for m in MODELS}   # each game in every model's backup, or in none
+    assert autorun.backed_text(holds) == f" The backup saved earlier today {tail}"
+    assert autorun.backed_text({m: (tips, []) for m in MODELS}) == ""
+    assert autorun.backed_text({}) == ""
 
 
 def test_a_warning_about_the_challengers_lost_game_says_its_backup_has_it(cfg):
     tip = at("2026-12-04T00:30Z")
     end = ended("saved", saved={"elo": 2, "margin": 2, "margin2": 1}, gaps={"margin2": 1}, tipped={"margin2": 1})
-    (kind, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:00Z"), end, [], [], lost=[], backed=[tip],
-                                        missed=[tip])
+    holds = {"margin2": ([tip], [tip])}
+    (kind, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:00Z"), end, [], [], lost=[], holds=holds)
     assert kind == "warning"
     assert text == ("Dec 3 saved, but margin2 missed 1 game(s) (finished after they tipped). The backup saved earlier "
-                    "today has that game, so it is still graded.")
+                    "today has the game that tipped, so it is still graded.")
     # A warning that names no missed game (only an old injury report) says nothing of the backup.
     stale = ended("saved", saved={"elo": 2, "margin": 2, "margin2": 2}, report_current=False)
-    (_, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:00Z"), stale, [], [], backed=[tip], missed=[tip])
+    (_, text), = autorun.notices_due(cfg, D, at("2026-12-04T01:00Z"), stale, [], [], holds=holds)
     assert "backup" not in text
 
 
@@ -947,7 +984,7 @@ def test_the_challengers_line_says_its_backup_has_the_game_it_lacks(slate, guard
     view = status_at(slate, "2026-12-04T02:00Z")[0]
     assert (view.level, view.text) == ("warn", "saved 7:20 PM ET · 2/2 · margin2 1/2")
     assert view.line == ("Dec 3: 2 of 2 games saved at 6:20 PM CST; margin2 saved 1 of 2 at 6:32 PM CST (1 tipped "
-                         "before it saved); its backup has that game, so it is still graded")
+                         "before it saved); its backup has the game margin saved and it didn't, so it is still graded")
 
 
 def test_dec_20_reads_graded_on_the_backup_not_missed(slate):
@@ -961,3 +998,44 @@ def test_dec_20_reads_graded_on_the_backup_not_missed(slate):
                "outcome": "saved", "seconds": 60.0, "slept": 76}]
     assert last_days(slate, [INSTALLED_DEC1, *asleep]) == (
         "Last game days: Dec 3 2/2 (1 from the backup, margin2 2 from the backup, Mac asleep) · Dec 2 2/2", "")
+
+
+def test_today_says_when_margin2_has_no_forecast_of_a_game_graded_on_the_others_backup(slate, guard_passes):
+    # margin2 was left out of the backup of the 7:30 game, which elo and margin are graded on (no regular save),
+    # and saved neither game itself; its backup has the 8:00 one, which elo and margin saved at 6:31 PM CST.
+    autorun_entry.append_record(autorun.paths(slate).runs, INSTALLED_DEC1)
+    backed_up(slate, DEC3_GAMES[:1], models=BACKED)
+    backed_up(slate, DEC3_GAMES[1:])
+    saved_late(slate, DEC3_GAMES[1:], models=BACKED)
+    view = status_at(slate, "2026-12-04T02:00Z")[0]
+    assert (view.level, view.text) == ("warn", "saved 7:31 PM ET · 1/2 · backup 1 · margin2 0/2")
+    assert view.line == ("Dec 3: 1 of 2 games saved at 6:31 PM CST; 1 tipped before the regular save and is graded on "
+                         "the backup; margin2 saved none; its backup has the game margin saved and it didn't, so it is "
+                         "still graded; it has no forecast of the game graded on the others' backup")
+    # The next day agrees: margin2 has 1 of the 2 graded, so the day is missed for it.
+    line, why = last_days(slate)
+    assert line == "Last game days: Dec 3 2/2 (1 from the backup, margin2 1/2) · Dec 2 0/2"
+    assert why.startswith("  Missed games: ")
+
+
+def test_margin2s_line_counts_only_the_games_margin_saved_and_it_didnt(slate, guard_passes):
+    autorun_entry.append_record(autorun.paths(slate).runs, INSTALLED_DEC1)
+    saved_late(slate, DEC3_GAMES, locked="2026-12-04T00:20:00Z", models=BACKED)
+    backed_up(slate, DEC3_GAMES[1:], models=("margin2",))   # its backup has the 8:00 game, not the 7:30
+    view = status_at(slate, "2026-12-04T02:00Z")[0]
+    assert view.line.endswith("; margin2 saved none; its backup has 1 of the 2 games margin saved and it didn't, so "
+                              "that one is still graded")
+
+
+def test_the_next_line_reads_the_next_day_from_its_own_midnight(slate):
+    # Fri Dec 4: a game at the NBA's 12:00 AM ET placeholder time counts as tipped, as its own checks will read it,
+    # so the 7:00 PM game sets the times. Sat Dec 5: a 9:30 AM ET first tip leaves the backup no time before its window.
+    with closing(sqlite3.connect(slate.database)) as conn:
+        add_game(conn, "0022600111", "2026-12-04", "2026-12-04T05:00:00Z")
+        add_game(conn, "0022600112", "2026-12-04", "2026-12-05T00:00:00Z")
+        add_game(conn, "0022600121", "2026-12-05", "2026-12-05T14:30:00Z")
+        conn.commit()
+        assert autorun_status.next_day_line(conn, slate, D, at("2026-12-04T03:00Z")) == (
+            "Next: Fri Dec 4 · 2 game(s) · backup from 12:00 PM ET (11:00 AM CST) · runs from 6:00 PM ET (5:00 PM CST)")
+        assert autorun_status.next_day_line(conn, slate, D + timedelta(days=1), at("2026-12-05T03:00Z")) == (
+            "Next: Sat Dec 5 · 1 game(s) · runs from 8:30 AM ET (7:30 AM CST)")
