@@ -31,9 +31,10 @@ model is a gap for that model, whatever the outcome. A run that lost games and s
 (the Mac slept through it, most often) is 'tipped'. Its end record says how long the Mac slept.
 
 Example, Thu Dec 3, 2026, games at 7:30, 8:00 and 10:00 PM ET: the 12:00 PM ET check runs the
-backup save, then every check waits until 6:30 PM ET (5:30 PM in Chicago). The 6:30 check runs
-one lock run, which saves all three games; the 6:45 check finds nothing open. On battery, the
-6:15 check stays awake until 6:30 (caffeinate) instead of letting the Mac sleep through the start.
+backup save, then every check waits. The window opens at 6:30 PM ET (5:30 PM in Chicago), so the
+6:15 check stays awake until then (caffeinate, on battery or not) instead of letting the Mac sleep
+through the start, and runs one lock run, which saves all three games. The 6:45 check finds
+nothing open.
 
 Everything it writes is in data/auto/ (git-ignored): runs.jsonl (the record), last-check (the
 heartbeat), run.lock, attempt.json (the child's result), logs/<ET date>.log and launchd.log.
@@ -105,6 +106,8 @@ RUN_ID_FORMAT = re.compile(r"(\d{8}T\d{6}Z)-\d+")   # '20261217T235453Z-16331': 
 SAVED = "saved"
 TIPPED = "tipped"                                             # games tipped during the run, and it saved nothing
 BACKUP = "backup"                                             # the backup run's kind (lock and refresh are the others)
+RUNNING = "running"                                           # a try still going: only the status and dry run see one
+AUTOMATIC = "the automatic update"                            # the run lock's holder while a check runs a try
 BACKUP_ENDS = ("stale", "day_over", "checks_failed", "suspect_data")   # no more backups that day
 ENDS_THE_DAY = ("stale", "day_over")                          # the day's lock runs are over
 ENDS_ON_SECOND = ("checks_failed", "suspect_data", "crashed")  # over the second time any of these happens
@@ -132,6 +135,7 @@ REASONS = {
     "busy": "another nba command was running",
     "code_not_committed": "the code isn't committed on main",
     "network_down": "no network",
+    "running": "still going",
 }
 
 
@@ -367,22 +371,41 @@ class Try:
     kind: str                       # 'lock', 'refresh' or 'backup'
     started: datetime
     outcome: str                    # 'interrupted' when it has no end record: it was cut off
+                                    # ('running' while its check still holds the run lock: read_tries)
     detail: str = ""
     end: dict = field(default_factory=dict)
 
 
-def read_tries(records: list[dict], day: date) -> list[Try]:
-    """Day D's tries, oldest first. Skips (busy, no network, code not committed) aren't tries."""
+def read_tries(records: list[dict], day: date, holder: dict | None = None) -> list[Try]:
+    """Day D's tries, oldest first. Skips (busy, no network, code not committed) aren't tries.
+    A start record with no end record is a run that was cut off ('interrupted'), except the one
+    still going: with `holder` (lock_holder), the newest start record with no end, when the
+    automatic update holds the run lock and took it before that record was written, is 'running'.
+    Only the status and the dry run pass a holder: a check never decides while another holds the
+    lock (launchd starts no second check, and a check run by hand finds it busy)."""
     ends = {r.get("run_id"): r for r in records if r.get("event") == "end"}
+    since = parse_stamp(holder.get("since")) if holder and holder.get("holder") == AUTOMATIC else None
+    going = None
+    if since is not None:
+        starts = [r for r in records if r.get("event") == "start" and parse_stamp(r.get("at")) is not None]
+        newest = starts[-1] if starts else None
+        if newest is not None and newest.get("run_id") not in ends and parse_stamp(newest.get("at")) >= since:
+            going = newest.get("run_id")
     tries = []
     for record in records:
         started = parse_stamp(record.get("at"))
         if record.get("event") != "start" or record.get("day") != day.isoformat() or started is None:
             continue
         end = ends.get(record.get("run_id"), {})
+        outcome = RUNNING if not end and going is not None and record.get("run_id") == going else "interrupted"
         tries.append(Try(str(record.get("run_id")), record.get("kind", "lock"), started,
-                         end.get("outcome", "interrupted"), end.get("detail", ""), end))
+                         end.get("outcome", outcome), end.get("detail", ""), end))
     return tries
+
+
+def running_try(tries: list[Try]) -> Try | None:
+    """The try still going (read_tries with the run lock's holder), or None."""
+    return next((t for t in tries if t.outcome == RUNNING), None)
 
 
 def lock_tries(tries: list[Try]) -> list[Try]:
@@ -468,7 +491,7 @@ def backup_due(now: datetime, state: DayState, tries: list[Try], settings: AutoS
         return False, f"backup from {both(starts)}" if opens - first > BACKUP_LAST else ""
     if tries and now - tries[-1].started < TRY_GAP:
         retry = tries[-1].started + TRY_GAP
-        return False, f"backup from {et(retry)}" if opens - quarter_check(retry) > BACKUP_LAST else ""
+        return False, f"backup from {both(retry)}" if opens - quarter_check(retry) > BACKUP_LAST else ""
     return True, ""
 
 
@@ -487,8 +510,14 @@ def decide(now: datetime, state: DayState, tries: list[Try], settings: AutoSetti
     whose lock runs have ended waits; so does one that used all its tries; before the window, a
     backup save runs when backup_due says so, and otherwise the check waits; a lock run waits
     for 10 minutes after the last try started; otherwise it runs. Backups (`tries` of kind
-    'backup') count only for the 10 minutes."""
+    'backup') count only for the 10 minutes. A try still going (only the status and the dry run
+    see one: read_tries) means wait: the check running it holds the run lock."""
     games = open_games(state, now)
+    going = running_try(tries)
+    if going is not None:
+        plan = f"{len(games)} open; first tip {et(min(g.tip for g in games))}; " if games else ""
+        return Decision("wait", f"{plan}a {going.kind} run has been going since {et(going.started)}",
+                        min((g.tip for g in games), default=None), open_games=len(games))
     if not games:
         return decide_refresh(now, state, tries, settings)
     first_tip = min(g.tip for g in games)
@@ -735,21 +764,24 @@ def count_lost(run: Run, result: Outcome) -> Outcome:
     return result
 
 
-def lost_tips(state: DayState, now: datetime, to_tip) -> list[datetime]:
+def lost_tips(state: DayState, now: datetime, to_tip, models=None) -> list[datetime]:
     """The tips of the games in `to_tip` (still to tip when the run started) that have tipped
-    by `now` without a forecast from every required model, earliest first."""
+    by `now` without a forecast from every one of `models` (the required models when None),
+    earliest first."""
+    wanted = set(state.required if models is None else models)
     upcoming = {g.game_id for g in still_to_tip(state, now)}
     return sorted(g.tip for g in state.games if g.game_id in set(to_tip) and g.game_id not in upcoming
-                  and g.tip is not None and not set(state.required) <= g.models)
+                  and g.tip is not None and not wanted <= g.models)
 
 
-def backed_tips(state: DayState, now: datetime, to_tip) -> list[datetime]:
-    """Of lost_tips' games, the tips of those the backup save holds for every required model that
-    has no regular save of them: they are still graded (forecast.prediction_log), earliest first."""
+def backed_tips(state: DayState, now: datetime, to_tip, models=None) -> list[datetime]:
+    """Of lost_tips' games for the same `models`, the tips of those the backup save holds for every
+    one of them that has no regular save of them: they are still graded (forecast.prediction_log
+    grades each model on its own backup), earliest first."""
+    wanted = set(state.required if models is None else models)
     upcoming = {g.game_id for g in still_to_tip(state, now)}
     return sorted(g.tip for g in state.games if g.game_id in set(to_tip) and g.game_id not in upcoming
-                  and g.tip is not None and not set(state.required) <= g.models
-                  and set(state.required) <= g.models | g.backups)
+                  and g.tip is not None and not wanted <= g.models and wanted <= g.models | g.backups)
 
 
 def tip_games(tips: list[datetime]) -> str:
@@ -1120,7 +1152,7 @@ def check_once(cfg: Config, p: AutoPaths, only: str | None = None) -> str | None
         skip(cfg, p, day, "code_not_committed", problem, decision.action)
         return None
     try:
-        with run_lock(p.lock, "the automatic update", wait=False):
+        with run_lock(p.lock, AUTOMATIC, wait=False):
             now = forecast.utc_now()
             decision = current_decision(cfg, p, now)   # a manual run may have saved meanwhile
             if decision is not None and decision.action != "wait" and (not only or decision.action == only):
@@ -1243,17 +1275,17 @@ def finish_try(cfg, p, day, decision, run_id, commit, result) -> None:
     try:   # an extra: it must never cost the try its end record
         began = started_at(p, run_id)
         to_tip = ids_still_to_tip(state, began) if began and decision.action == "lock" else set()
+        names = watched_models(cfg)   # every model a notice may name, the challenger too
         lost = lost_tips(state, now, to_tip)
-        backed = backed_tips(state, now, to_tip)
+        missed, backed = lost_tips(state, now, to_tip, names), backed_tips(state, now, to_tip, names)
         if to_tip and "gaps" not in result:   # the child left no count (it crashed or was stopped): count here
-            names = watched_models(cfg)
             upcoming = missing_by_model(state, now, names)
             tipped = {m: n - upcoming[m] for m, n in missing_by_model(state, now, names, to_tip).items()
                       if n > upcoming[m]}
             if tipped:
                 result = {**result, "gaps": {m: tipped.get(m, 0) for m in names}, "tipped": tipped}
     except Exception as error:
-        lost, backed = [], []
+        lost, missed, backed = [], [], []
         log_line(p, day, f"Couldn't count the games that tipped during the run ({type(error).__name__}: {error}).")
     keys = ("outcome", "detail", "saved", "locked_at", "gaps", "tipped", "skipped", "report", "report_current",
             "requests", "seconds", "slept")
@@ -1262,7 +1294,8 @@ def finish_try(cfg, p, day, decision, run_id, commit, result) -> None:
     autorun_entry.append_record(p.runs, end)
     log_line(p, day, f"--- {local(now)}: {end['outcome']}" + (f" ({end['detail']})" if end.get("detail") else ""))
     tries = read_tries(autorun_entry.read_records(p.runs), day)
-    for kind, text in notices_due(cfg, day, now, end, tries, [g.tip for g in games], lost=lost, backed=backed):
+    for kind, text in notices_due(cfg, day, now, end, tries, [g.tip for g in games], lost=lost, backed=backed,
+                                  missed=missed):
         send_notice(cfg, p, kind, day, text)
 
 
@@ -1333,12 +1366,14 @@ def delete_old_logs(p: AutoPaths, today: date) -> None:
 
 def notices_due(cfg: Config, day: date, now: datetime, end: dict, tries: list[Try],
                 open_tips: list[datetime], lost: list[datetime] = (),
-                backed: list[datetime] = ()) -> list[tuple[str, str]]:
+                backed: list[datetime] = (), missed: list[datetime] | None = None) -> list[tuple[str, str]]:
     """The notices one finished try calls for, as (kind, text). `open_tips` are the tips of D's
     games still open after it, `lost` those of the games that tipped during it without a forecast
-    from elo or the main model, and `backed` those of them the backup save holds (the 'missed'
-    notice says they're still graded). A backup run sends none. Each kind still goes out at most once per Eastern day
-    (send_notice). A normal day sends none:
+    from elo or the main model, `missed` those without one from any model a notice names (the
+    challenger too; `lost` when None), and `backed` those of `missed` the backup save holds for
+    every model that lacks them: a notice that names missed games says they're still graded. A
+    backup run sends none. Each kind still goes out at most once per Eastern day (send_notice). A
+    normal day sends none:
     - stale: nothing can be saved until a missing final score comes in;
     - missed: games tipped during the run without a forecast from elo or the main model (the Mac
       slept through it, most often), naming every model that missed games: at once, so the owner
@@ -1359,10 +1394,13 @@ def notices_due(cfg: Config, day: date, now: datetime, end: dict, tries: list[Tr
         return [("stale", f"Nothing saved for {short_date(day)}: {detail}.")]
     lost_games = any((end.get("tipped") or {}).get(m) for m in required_models(cfg))
     saved_some = any((end.get("saved") or {}).values())
+    missed = lost if missed is None else missed
     if outcome == SAVED:
         warning = saved_warning(cfg, day, end, tries, now)
-        return [("missed", warning + backed_text(lost, backed)) if lost_games else ("warning", warning)] \
-            if warning else []
+        if not warning:
+            return []
+        tail = backed_text(missed, backed) if any((end.get("gaps") or {}).values()) else ""   # games it names
+        return [("missed" if lost_games else "warning", warning + tail)]
     not_saved = []
     if outcome not in NO_NOTICE and open_tips:   # with nothing left open: saved after all, or tipped off
         failed = [t for t in tries if t.kind == "lock" and t.outcome not in NO_NOTICE]
@@ -1375,18 +1413,23 @@ def notices_due(cfg: Config, day: date, now: datetime, end: dict, tries: list[Tr
     still_open = open_tips if not not_saved else []   # a not_saved notice already says what to do next
     text = saved_some and partly_saved_text(cfg, day, now, end, tries, still_open)
     text = text or nothing_saved_text(cfg, day, now, end, tries, lost, still_open)
-    return [("missed", text + backed_text(lost, backed))] + not_saved
+    return [("missed", text + backed_text(missed, backed))] + not_saved
 
 
-def backed_text(lost: list[datetime], backed: list[datetime]) -> str:
-    """The end of a 'missed' notice when the backup save holds games the run lost: ' The backup
-    saved earlier today has them, so they are still graded.' ('' when it has none)."""
+def backed_text(missed: list[datetime], backed: list[datetime]) -> str:
+    """The end of a notice that names missed games, when the backup save holds them for every model
+    that lacks them: ' The backup saved earlier today has that game, so it is still graded.', '...
+    has both games, so they are...', '... has all 3 games, ...', or '... has 1 of the 2 games, so
+    that one is still graded.' ('' when it has none). Dec 20, 2026: elo and margin missed 1 game
+    and margin2 2, all in the noon backup: 'has both games'."""
     if not backed:
         return ""
-    if len(backed) < len(lost):
-        return f" The backup saved earlier today has {len(backed)} of them, so those are still graded."
-    return " The backup saved earlier today has " + ("it, so it is" if len(backed) == 1 else "them, so they are") \
-        + " still graded."
+    if len(backed) < len(missed):
+        that = "that one is" if len(backed) == 1 else "those are"
+        return f" The backup saved earlier today has {len(backed)} of the {len(missed)} games, so {that} still graded."
+    games = ("that game, so it is" if len(backed) == 1 else
+             "both games, so they are" if len(backed) == 2 else f"all {len(backed)} games, so they are")
+    return f" The backup saved earlier today has {games} still graded."
 
 
 def partly_saved_text(cfg: Config, day: date, now: datetime, end: dict, tries: list[Try],
@@ -1714,7 +1757,8 @@ def explain(cfg: Config, now: datetime) -> list[str]:
             conn.close()
     except sqlite3.OperationalError as error:
         return lines + [f"Can't read the database ({error}), so a check would skip."]
-    tries = read_tries(autorun_entry.read_records(paths(cfg).runs), day)
+    p = paths(cfg)
+    tries = read_tries(autorun_entry.read_records(p.runs), day, lock_holder(p.lock))   # a try still going: 'running'
     decision = decide(now, state, tries, cfg.auto)
     lines += [f"Today (ET): {day_text(day)} · {games_text(state, now)}",
               f"Tries today: {tries_text(tries, cfg.auto)}",
@@ -1757,16 +1801,20 @@ def tries_text(tries: list[Try], settings: AutoSettings) -> str:
         f"{t.kind} at {local(t.started)} {t.outcome}" for t in locks)
 
 
-def backup_text(state: DayState, tries: list[Try], settings: AutoSettings, now: datetime) -> str:
+def backup_text(state: DayState, tries: list[Try], settings: AutoSettings, now: datetime, guard: str = "") -> str:
     """Where D's backup save stands, for the dry run and `nba auto status`, one of:
         off (auto.backup: false)                      no games
         3 of 3 game(s) saved at 11:01 AM CST          not needed (every game saved)
         from 12:00 PM ET (11:00 AM CST)               due now
         none today (its 2 tries are used)             none: the lock runs save from 6:00 PM ET (5:00 PM CST)
         none today (no more automatic tries today)    none saved (none ran before the games tipped)
+        running since 11:00 AM CST
     with '; the last try didn't save (stats.nba.com didn't answer, 11:00 AM CST)' after a failed try,
     and the games already saved first when only some are ('1 of 3 game(s) saved at 11:01 AM CST;
-    due now'). The time is when the backup was saved (its end record's lock times)."""
+    due now'). The time is when the backup was saved (its end record's lock times). 'running'
+    needs the tries read with the run lock's holder (read_tries): without it, a backup still going
+    reads as cut off. `guard` is what the git guard objects to now ('uncommitted changes in src'):
+    'due now (the git guard skips it: ...)', since a skipped backup sends no notice."""
     if not settings.backup:
         return "off (auto.backup: false)"
     if not state.games:
@@ -1778,6 +1826,8 @@ def backup_text(state: DayState, tries: list[Try], settings: AutoSettings, now: 
     required = set(state.required)
     held = sum(1 for g in state.games if required <= g.backups)
     saved = held and f"{held} of {len(state.games)} game(s) saved" + backup_time(backups)
+    if last is not None and last.outcome == RUNNING:   # its models save as they finish: some may be in already
+        return (f"{saved}; " if saved else "") + f"running since {local(last.started)}"
     games = open_games(state, now)
     if not games:
         if saved:
@@ -1795,7 +1845,7 @@ def backup_text(state: DayState, tries: list[Try], settings: AutoSettings, now: 
     opens = window_opens_at(state.day, first_tip, settings)
     due, note = backup_due(now, state, tries, settings, first_tip, opens)
     if due:
-        return lead + "due now" + failed
+        return lead + "due now" + (f" (the git guard skips it: {guard})" if guard else "") + failed
     if note.startswith("backup from"):
         return lead + note[len("backup "):] + failed
     if note:   # no backup today: its tries are used (and why the last failed), or why it stopped

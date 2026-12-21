@@ -122,6 +122,41 @@ def test_a_save_that_lost_a_game_for_every_model_names_them_all(evening, monkeyp
                             "The Mac slept 94 of the run's 95 minutes."]
 
 
+def test_the_missed_notice_says_the_backup_has_every_models_lost_games(evening, monkeypatch):
+    # Dec 20, 2026 in small: the Mac sleeps in the 6:30 PM ET lock run. elo and margin save at 7:45, after the 7:30
+    # game tipped, and margin2 at 8:05, after the 8:00 one too. The noon backup has both games for every model.
+    with closing(sqlite3.connect(evening.cfg.database)) as conn:
+        for game_id in ("0022600101", "0022600102"):
+            for model in ("elo", "margin", "margin2"):
+                conn.execute(f"INSERT INTO {forecast.BACKUP_TABLE} (game_id, model, locked_at_utc, game_date, "
+                             "home_team_id, away_team_id, home_prob, home_margin, settings) VALUES "
+                             "(?, ?, '2026-12-03T17:01:00Z', ?, 1, 2, 0.5, 0.0, '{}')", (game_id, model, D.isoformat()))
+        conn.commit()
+    evening.report_at = "2026-12-03T23:15:00Z"
+
+    def run_and_lock(conn, cfg, *, lock=True, status=None, day=None):
+        evening.calls.append("models")
+        saved = {}
+        for model, until in (("elo", "2026-12-04T00:45Z"), ("margin", "2026-12-04T00:45Z"),
+                             ("margin2", "2026-12-04T01:05Z")):
+            evening.now = at(until)
+            rows = conn.execute("SELECT game_id FROM games WHERE game_date = ? AND tip_utc > ?",
+                                (D.isoformat(), autorun.stamp(evening.now))).fetchall()
+            for (game_id,) in rows:
+                add_prediction(conn, game_id, D.isoformat(), model, autorun.stamp(evening.now))
+            saved[model] = len(rows)
+        conn.commit()
+        return forecast.Models({name: None for name in saved}), saved
+
+    monkeypatch.setattr(forecast, "run_and_lock", run_and_lock)
+    out = evening.attempt(run_id=RUN_1)
+    assert out.gaps == out.tipped == {"elo": 1, "margin": 1, "margin2": 2}
+    finish(evening, RUN_1, slept=94)
+    assert evening.sent == ["Dec 3 saved, but elo and margin missed 1 game(s) (finished after they tipped) · margin2 "
+                            "missed 2 game(s) (finished after they tipped). The Mac slept 94 of the run's 95 minutes. "
+                            "The backup saved earlier today has both games, so they are still graded."]
+
+
 def test_a_save_that_left_an_open_game_unsaved_is_required_missing_not_tipped(evening, monkeypatch):
     # The models finish at 8:05 PM ET and save nothing: the 7:30 and 8:00 games tipped, but the
     # 10:00 PM game was still open, so the models failed on their own, not only because games tipped.

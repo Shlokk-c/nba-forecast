@@ -82,6 +82,8 @@ class Challenger:
                                      # SAME_RUN_MINUTES apart, not in one automatic run), which the
                                      # head-to-head leaves out
     later: bool = True               # it saved those after the main model (the usual way round)
+    backed: int = 0                  # of `lacking`, games its own backup holds: graded on it, still
+                                     # out of the head-to-head (a backup never pairs with a regular save)
 
     @property
     def short(self) -> bool:
@@ -142,12 +144,13 @@ def look(cfg: Config, now: datetime | None = None, job: launchd.JobState | None 
         return View("problem", "bad", "not running", job.problem(), problems=[job.problem()])
     p = autorun.paths(cfg)
     records = autorun_entry.read_records(p.runs)
+    holder = autorun.lock_holder(p.lock)
     try:
-        today = read_today(cfg, records, now)
+        today = read_today(cfg, records, now, holder)
     except Exception as error:   # status must never fail on a database it can't read
         return View("on", "bad", "can't read the database", f"can't read the database ({error})",
                     problems=[f"can't read the database ({error})"])
-    view = judge(cfg, today, now, autorun.lock_holder(p.lock))
+    view = judge(cfg, today, now, holder)
     return checked_in(view, p, records, now)
 
 
@@ -195,7 +198,9 @@ def job_folder() -> Path | None:
 
 # --- today ----------------------------------------------------------------------------------
 
-def read_today(cfg: Config, records: list[dict], now: datetime) -> Today:
+def read_today(cfg: Config, records: list[dict], now: datetime, holder: dict | None = None) -> Today:
+    """Today (Eastern) from the database and runs.jsonl. With `holder`, the run lock's holder
+    (autorun.lock_holder), a try still going reads 'running', not cut off (autorun.read_tries)."""
     day = forecast.eastern_today(now)
     conn = autorun.open_db(cfg.database)
     try:
@@ -215,7 +220,7 @@ def read_today(cfg: Config, records: list[dict], now: datetime) -> Today:
     missed = [g for g in tipped if g not in backed]
     backup_at = max((backup_locks[m][g.game_id] for g in backed for m in state.required
                      if g.game_id in backup_locks.get(m, {})), default=None)
-    tries = autorun.read_tries(records, day)
+    tries = autorun.read_tries(records, day, holder)
     saved_at = max((t for model in state.required for t in locks.get(model, {}).values()), default=None)
     challenger = challenger_on(cfg, state, locks, installed, autorun.run_intervals(records))
     shown = dict.fromkeys([*state.required, *([challenger.model] if challenger else [])])
@@ -259,13 +264,15 @@ def challenger_on(cfg: Config, state: autorun.DayState, locks: dict, installed: 
     counted = [g for g in state.games if set(state.required) <= g.models and g.tip is not None
                and installed is not None and g.tip > installed]
     lacking = [g for g in counted if model not in g.models]
+    backed = [g for g in lacking if model in g.backups]
     tipped = [g for g in lacking if newest is not None and g.tip <= newest]
     pairs = [(main[g.game_id], own[g.game_id]) for g in counted if g.game_id in own and g.game_id in main]
     same = forecast.same_run(pd.Series([a for a, _ in pairs], dtype="datetime64[ns, UTC]"),
                              pd.Series([b for _, b in pairs], dtype="datetime64[ns, UTC]"), runs)
     apart = [b - a for (a, b), together in zip(pairs, same) if not together]
     later = max(apart, key=abs) > timedelta(0) if apart else True
-    return Challenger(model, cfg.main_model, len(own), newest, len(lacking), len(tipped), len(apart), later)
+    return Challenger(model, cfg.main_model, len(own), newest, len(lacking), len(tipped), len(apart), later,
+                      len(backed))
 
 
 def installed_at(records: list[dict]) -> datetime | None:
@@ -362,7 +369,9 @@ def challenger_text(ch: Challenger, games: int) -> str:
 def challenger_line(ch: Challenger, games: int) -> str:
     """'; margin2 saved 4 of 6 at 2:37 PM CST (2 tipped before it saved), in another run, more than
     15 min after margin, so those 4 are left out of the head-to-head'. (Dec 13, 2026's 4 were saved in
-    the same run as margin's, so they count.)"""
+    the same run as margin's, so they count.) When its own backup holds games it didn't save, the
+    line ends '; its backup has that game, so it is still graded' (Dec 20, 2026: elo and margin saved 9
+    of 10 and margin2 8, and the noon backup had the game margin2 lacked)."""
     line = (f"; {ch.model} saved {ch.saved} of {games} at {autorun.local(ch.saved_at)}" if ch.saved_at
             else f"; {ch.model} saved none")
     if ch.tipped:
@@ -373,6 +382,12 @@ def challenger_line(ch: Challenger, games: int) -> str:
             line += f", {when}, so {'it is' if ch.apart == 1 else f'those {ch.apart} are'} left out of the head-to-head"
         else:
             line += f"; {ch.apart} of them {when}, so left out of the head-to-head"
+    if ch.backed == ch.lacking and ch.backed:
+        held = "that game, so it is" if ch.backed == 1 else f"those {ch.backed} games, so they are"
+        line += f"; its backup has {held} still graded"
+    elif ch.backed:
+        line += (f"; its backup has {ch.backed} of the {ch.lacking} games it didn't save, so "
+                 + ("that one is" if ch.backed == 1 else "those are") + " still graded")
     return line
 
 
@@ -451,12 +466,12 @@ def status_lines(cfg: Config, now: datetime | None = None, job: launchd.JobState
         return [f"Automatic update: {view.state} · {view.line}"]   # the problem, which says what fixes it
     p = autorun.paths(cfg)
     lines = [first_line(view, job, now)]
+    guard = guard_problem(job)
     try:
-        lines += day_lines(cfg, now, autorun_entry.read_records(p.runs))
+        lines += day_lines(cfg, now, autorun_entry.read_records(p.runs), guard)
     except Exception as error:
         lines.append(f"Can't read the database: {error}")
     problems = view.problems or ([view.line] if view.level in ("warn", "bad") else [])
-    guard = guard_problem(job)
     if guard and not any(guard in problem for problem in problems):   # not already named by a skipped run
         problems = problems + [f"the git guard would skip the automatic runs: {guard} (commit on main)"]
     lines.append("Problems: " + ("; ".join(problems) if problems else "none"))
@@ -482,19 +497,21 @@ def first_line(view: View, job: launchd.JobState, now: datetime) -> str:
     return f"Automatic update: {view.state} · checks every 15 min · {seen}{exit_code}"
 
 
-def day_lines(cfg: Config, now: datetime, records: list[dict]) -> list[str]:
+def day_lines(cfg: Config, now: datetime, records: list[dict], guard: str = "") -> list[str]:
     """Today's games, each model's saves, the backup save and the tries, the next game day, and the
     last 7 game days. On a day with games the Backup line (autorun.backup_text) always shows:
     'Backup: from 12:00 PM ET (11:00 AM CST)', 'Backup: 3 of 3 game(s) saved at 11:00 AM
-    CST', 'Backup: off (auto.backup: false)'."""
-    today = read_today(cfg, records, now)
+    CST', 'Backup: running since 11:00 AM CST', 'Backup: off (auto.backup: false)'. A try still
+    going (the run lock's holder) reads 'running' on the Backup and Tries lines, not cut off. `guard`
+    is what the git guard objects to now (guard_problem), named on a backup that is due."""
+    today = read_today(cfg, records, now, autorun.lock_holder(autorun.paths(cfg).lock))
     lines = [f"Today, {autorun.day_text(today.day)} (ET): {autorun.games_text(today.state, now)}"]
     if today.saved_at is not None:
         lines.append(f"  Saved: {saves_text(today.saves, len(today.state.games))}"
                      + (f" · {today.missed} missed" if today.missed else "")
                      + (f" · {today.backed} graded on the backup" if today.backed else ""))
     if today.state.games:
-        lines.append(f"  Backup: {autorun.backup_text(today.state, today.tries, cfg.auto, now)}")
+        lines.append(f"  Backup: {autorun.backup_text(today.state, today.tries, cfg.auto, now, guard)}")
     lines.append(f"  Tries: {tries_line(today.tries, cfg)}")
     conn = autorun.open_db(cfg.database)
     try:
@@ -560,7 +577,9 @@ def span_text(span: timedelta) -> str:
 
 
 def next_day_line(conn, cfg: Config, day: date, now: datetime) -> str:
-    """'Next: Fri Dec 4 · 2 games · runs from 6:00 PM ET (5:00 PM CST)'."""
+    """'Next: Fri Dec 4 · 2 game(s) · backup from 12:00 PM ET (11:00 AM CST) · runs from 6:00 PM ET
+    (5:00 PM CST)': the backup's start comes from autorun.backup_due, so it is left out when the
+    backup is off or can't run that day (within 30 minutes of the window, as on Christmas 2026)."""
     row = conn.execute("SELECT MIN(game_date) FROM games WHERE game_date > ?", (day.isoformat(),)).fetchone()
     if not row or not row[0]:
         return "Next: no game day stored yet"
@@ -569,8 +588,12 @@ def next_day_line(conn, cfg: Config, day: date, now: datetime) -> str:
     games = autorun.open_games(state, now)
     if not games:
         return f"Next: {autorun.day_text(next_day)} · {len(state.games)} game(s)"
-    opens = autorun.window_opens_at(next_day, min(g.tip for g in games), cfg.auto)
-    return f"Next: {autorun.day_text(next_day)} · {len(state.games)} game(s) · runs from {autorun.both(opens)}"
+    first_tip = min(g.tip for g in games)
+    opens = autorun.window_opens_at(next_day, first_tip, cfg.auto)
+    _, note = autorun.backup_due(now, state, [], cfg.auto, first_tip, opens)
+    backup = f" · {note}" if note.startswith("backup from") else ""
+    return (f"Next: {autorun.day_text(next_day)} · {len(state.games)} game(s){backup} · runs from "
+            f"{autorun.both(opens)}")
 
 
 def recent_days(conn, cfg: Config, day: date, installed: datetime | None, records: list[dict] = ()) -> str:
@@ -589,7 +612,11 @@ def game_days(conn, cfg: Config, day: date, installed: datetime | None, records:
     A day's count is its games with a forecast from every required model, the regular save's or
     the backup save's: the games graded (forecast.prediction_log). A day the backup filled in says
     how many ('Dec 17 3/3 (3 from the backup)'), and missed games only when neither save has them.
-    The challenger's count is its regular saves', next to the required models' regular saves."""
+    The challenger is counted the same way, on its own saves and backups: it is named when it has
+    fewer games graded than the required models ('margin2 4/6', missed), or when it has as many but
+    needed the backup for more of them ('margin2 2 from the backup'). A day the backup filled in after its lock
+    runs slept says so, but isn't missed: Dec 20, 2026 reads 'Dec 20 10/10 (1 from the backup,
+    margin2 2 from the backup, Mac asleep)'."""
     challenger = challenger_name(cfg)
     days = [date.fromisoformat(d) for (d,) in conn.execute(
         "SELECT DISTINCT game_date FROM games WHERE game_date < ? ORDER BY game_date DESC LIMIT ?",
@@ -603,15 +630,22 @@ def game_days(conn, cfg: Config, day: date, installed: datetime | None, records:
         required, games = set(state.required), len(state.games)
         saved = sum(1 for g in state.games if required <= g.models)
         graded = sum(1 for g in state.games if required <= g.models | g.backups)
-        theirs = sum(1 for g in state.games if challenger in g.models)
-        short = challenger is not None and theirs < saved
-        notes = [f"{challenger} {theirs}/{games}"] if short else []
-        notes += [f"{graded - saved} from the backup"] if graded > saved else []
+        theirs_saved = sum(1 for g in state.games if challenger in g.models)
+        theirs = sum(1 for g in state.games if challenger in g.models | g.backups)   # its own backup counts for it
+        short = challenger is not None and theirs < graded
+        notes = [f"{graded - saved} from the backup"] if graded > saved else []
+        if short:
+            notes += [f"{challenger} {theirs}/{games}"]
+        elif challenger is not None and theirs == graded and theirs - theirs_saved > graded - saved:   # on as
+            # many games as the others, but it needed the backup for more of them
+            notes += [f"{challenger} {theirs - theirs_saved} from the backup"]
+        backed = graded > saved or (challenger is not None and theirs > theirs_saved)
         counted = first is not None and game_day >= first
-        if counted and (graded < games or short):
+        if counted and (graded < games or short or backed):
             why = missed_why(autorun.read_tries(records, game_day))
             notes += ["Mac asleep"] if why == ASLEEP else []
-            missed.setdefault(why, []).append(autorun.short_date(game_day))
+            if graded < games or short:   # a game no save has: missed (a backed one is graded)
+                missed.setdefault(why, []).append(autorun.short_date(game_day))
         shown = f"{autorun.short_date(game_day)} {graded}/{games}" + (f" ({', '.join(notes)})" if notes else "")
         (after if counted else before).append(shown)
     if not after:
